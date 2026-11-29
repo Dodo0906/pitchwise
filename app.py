@@ -368,8 +368,11 @@ sub = (f"FPL planner · {entry['team_name']}" if entry else
 with HEADER:
     st.html(ui.header(sub, stats))
 
+# Switching tabs reruns the page, so a tab always shows what you just did on the pitch (which on its own only
+# reruns the Lineup tab, to stay fast). Leagues is only built while it's open.
 t_lineup, t_proj, t_fix, t_players, t_teams, t_solve, t_leagues, t_help = st.tabs(
-    ["Lineup", "Projections", "Fixtures", "Players", "Teams", "Solver", "Leagues", "Help"])
+    ["Lineup", "Projections", "Fixtures", "Players", "Teams", "Solver", "Leagues", "Help"], key="main_tabs",
+    on_change="rerun")
 
 
 def fixture_goodness(d):
@@ -1765,13 +1768,14 @@ def load_league_teams(entry_ids):
 
 
 @st.cache_data(max_entries=8, show_spinner=False)
-def league_analysis(ov_json, s_json, token, rows_json, teams_json, squad_t, me, mode):
+def league_analysis(ov_json, s_json, token, rows_json, teams_json, squad_t, me, mode, plan_json="{}"):
     core_, _, _ = load(token)
     R_ = run_model(ov_json, s_json, token)
     teams = {int(k): v for k, v in json.loads(teams_json).items()}
-    teams[me] = {**teams.get(me, {}), "squad": list(squad_t)}  # your squad incl. pending transfers
+    plan = {int(g): v for g, v in json.loads(plan_json).items()}
+    teams[me] = {**teams.get(me, {}), "squad": list(squad_t)}  # your squad after this week's planned transfers
     return rivals.analyse(teams, json.loads(rows_json), me, R_["xp"], core_["players"].set_index("id")["pos"],
-                          R_["slots"], core_["scoring"], mode)
+                          R_["slots"], core_["scoring"], mode, my_plan=plan)
 
 
 def mult_label(m, owned=False):
@@ -1795,9 +1799,18 @@ def render_leagues():
         return
     byid = {lg["id"]: lg for lg in lgs}
     lo = ov["leagues"]
+    # Your row follows your plan on the Lineup pitch: its transfers, line-up, captain and hits, week by week.
+    plan_me = {str(g): {"squad": [int(p) for p in DSTATE[g]["squad"]], "xi": [int(p) for p in DSTATE[g]["xi"]],
+                        "bench": [int(p) for p in DSTATE[g]["bench"]], "cap": int(DSTATE[g]["cap"]),
+                        "vice": int(DSTATE[g]["vice"]), "hits": int(DSTATE[g]["hits"])}
+               for g in gws} if DSTATE else {}
+    my_now = plan_me[str(gws[0])]["squad"] if plan_me else [int(p) for p in my_squad]
+    moves = [f"GW{g} " + ", ".join(f"{P.at[o, 'name']} → {P.at[i, 'name']}" for o, i in DSTATE[g]["tr"])
+             for g in gws if DSTATE and DSTATE[g]["tr"]]
     st.html('<div class="fp-hint">Compare your team with everyone in a league. FPL only shows other managers\' teams '
             'as they were at the <b>last deadline</b>, so transfers they make this week aren\'t included yet. '
-            'Everything is projected with the same model as your team, including your own edits.</div>')
+            'Your own row follows your plan on the <b>Lineup</b> pitch: transfers, line-up, captain and hits'
+            + (" (" + html.escape(" · ".join(moves)) + ")" if moves else "") + '.</div>')
     c = st.columns([3, 2.4, 1.3], vertical_alignment="bottom")
     ids = list(byid)
     last = lo.get("last")
@@ -1847,7 +1860,8 @@ def render_leagues():
     mode = "last" if mode_lbl == "As last picked" else "best"
     with st.spinner("Simulating the next gameweek…"):
         A = league_analysis(model_ov(ov), S_JSON, ss.token, json.dumps(rows, sort_keys=True),
-                            json.dumps(teams, sort_keys=True), tuple(my_squad), tid, mode)
+                            json.dumps(teams, sort_keys=True), tuple(my_now), tid, mode,
+                            json.dumps(plan_me, sort_keys=True))
     tb, gw = A["table"], A["gw"]
     rows = sorted([r for r in rows if r["entry"] in tb.index], key=lambda r: r["rank"])
     rmap = {r["entry"]: r for r in rows}
@@ -1919,7 +1933,8 @@ def render_leagues():
         "In common": st.column_config.Column(help="Players in both your squad and theirs"),
         "Captain": st.column_config.Column(help="The captain used in the projection"),
         "FT": st.column_config.Column(help="Free transfers, estimated from their transfer history"),
-        hcol: st.column_config.Column(help="Sum over the planning horizon with their current squad (no transfers)"),
+        hcol: st.column_config.Column(help="Sum over the planning horizon. Rivals: their current squad, no transfers. "
+                                           "You: your plan on the Lineup pitch, after hits."),
     })
     st.html(ui.chip_legend())
 
@@ -1975,7 +1990,7 @@ def render_leagues():
             return
         d = pd.DataFrame({"Player": [P.at[p, "name"] for p in ids], "Pos": [P.at[p, "pos"] for p in ids],
                           "xPts": [xg[p] for p in ids],
-                          "You": [mult_label(mm.get(p, 0), p in my_squad) for p in ids],
+                          "You": [mult_label(mm.get(p, 0), p in my_now) for p in ids],
                           "Them": [mult_label(rm.get(p, 0), p in teams.get(rv, {}).get("squad", [])) for p in ids],
                           "Net": [(mm.get(p, 0) - rm.get(p, 0)) * xg[p] for p in ids]}).sort_values("xPts", ascending=False)
         st.html(ui.label(None, title, f"net {d['Net'].sum():+.1f}", tone))
@@ -2018,8 +2033,9 @@ def render_leagues():
                    + ("the model's best XI and captain." if mode == "best" else "as they picked it last gameweek."))
 
 
-with t_leagues:
-    render_leagues()
+if t_leagues.open:
+    with t_leagues:
+        render_leagues()
 
 # --------------------------------------------------------------------------- help
 with t_help:
