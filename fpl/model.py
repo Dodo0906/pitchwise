@@ -15,6 +15,8 @@ Pipeline
 from __future__ import annotations
 
 import math
+from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -48,7 +50,20 @@ DEFAULT_SETTINGS = {
     "team_split": True,
     "own_goal_share": 0.03,      # part of a team's goals that are own goals (credited to nobody)
     "rate_prior_minutes": 300,   # how many minutes of "average player" the xG/xA rates are shrunk with
+    # past seasons (fpl/priors.csv): a player's earlier xG/xA per 90 counts like this many extra minutes at most
+    "past_season_minutes": 900,  # 0 = ignore past seasons
 }
+
+PRIORS_FILE = Path(__file__).with_name("priors.csv")
+
+
+@lru_cache(maxsize=1)
+def past_seasons():
+    """Past-season minutes, xG and xA per player code (built by tools/build_priors.py)."""
+    try:
+        return pd.read_csv(PRIORS_FILE).set_index("code")
+    except (OSError, ValueError):
+        return pd.DataFrame(columns=["minutes", "xg", "xa"])
 
 
 def num(x):
@@ -241,7 +256,8 @@ def availability(status, chance, k):
 
 
 def player_rates(core, hist, s):
-    """Per-90 rates shrunk toward position averages."""
+    """Per-90 rates shrunk toward position averages. For xG and xA, the player's past seasons are added as
+    extra minutes first, so new arrivals and players with few minutes start from their own record."""
     players = core["players"].set_index("id")
     rates = pd.DataFrame(index=players.index)
     kp = float(s.get("rate_prior_minutes", 450))
@@ -260,10 +276,21 @@ def player_rates(core, hist, s):
     h["w_min"] = h["w"] * h["minutes"]
     g = h.groupby("pid")[[f"w_{c}" for c in cols] + ["w_min"]].sum()
     pos = players["pos"]
+    cap = float(s.get("past_season_minutes", 0) or 0)
+    past = past_seasons()
+    use_past = cap > 0 and "code" in players and len(past)
+    if use_past:
+        pp = past.reindex(players["code"].values)
+        pm = pp["minutes"].fillna(0).values
+        eff = pm * cap / (pm + cap)                     # saturates at `cap` for players with long records
+        scale = np.where(pm > 0, eff / np.maximum(pm, 1e-9), 0.0)
     for c, K in cols.items():
         prior90 = (tot[c] / tot["minutes"].clip(lower=1) * 90).reindex(pos.values).values
         wx = g[f"w_{c}"].reindex(players.index).fillna(0).values
         wm = g["w_min"].reindex(players.index).fillna(0).values
+        if use_past and c in ("xg", "xa"):
+            wx = wx + pp[c].fillna(0).values * scale
+            wm = wm + eff
         rates[c] = (wx + prior90 * K / 90) / ((wm + K) / 90)
     rates.loc[pos != "GKP", "saves"] = 0.0
     rates.loc[pos == "GKP", "dc"] = 0.0

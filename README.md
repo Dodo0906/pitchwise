@@ -92,3 +92,9 @@ How the website behaves:
   FPL's rules: +1 per gameweek up to 5, and a Wildcard or Free Hit week keeps your banked transfers as they
   were, without adding one. Transfers you've already made for the coming gameweek aren't public until the
   deadline, so plan them on the pitch (or in Solver).
+- Past seasons: `fpl/priors.csv` holds every player's minutes, xG and xA from the last two seasons (the
+  latest counts fully, the one before half), keyed by FPL's player code, which stays the same across seasons.
+  They're added to this season's numbers, worth at most 900 minutes (Model → Past seasons), so new arrivals
+  and players with few minutes start from their own record instead of the position average. To rebuild it,
+  put the season folders of the public vaastav/Fantasy-Premier-League dataset (`merged_gw.csv`,
+  `players_raw.csv`) in `data/history/<season>/` and run `python tools/build_priors.py 2024-25 2025-26`.

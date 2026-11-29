@@ -59,6 +59,7 @@ def load_core() -> dict:
     tshort = teams.set_index("id")["short"]
     players = pd.DataFrame({
         "id": el["id"],
+        "code": el["code"],  # stable across seasons (used to look up past-season numbers)
         "name": el["web_name"],
         "full_name": el["first_name"] + " " + el["second_name"],
         "team": el["team"],
