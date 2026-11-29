@@ -44,6 +44,10 @@ DEFAULT_SETTINGS = {
     "rate_half_life": 12.0,      # gameweeks
     "dc_threshold_def": 10,      # CBIT needed by defenders for defensive-contribution points
     "dc_threshold_other": 12,    # CBIRT needed by midfielders / forwards
+    # top-down split: a team's expected goals in a match are shared among its players
+    "team_split": True,
+    "own_goal_share": 0.03,      # part of a team's goals that are own goals (credited to nobody)
+    "rate_prior_minutes": 300,   # how many minutes of "average player" the xG/xA rates are shrunk with
 }
 
 
@@ -240,7 +244,8 @@ def player_rates(core, hist, s):
     """Per-90 rates shrunk toward position averages."""
     players = core["players"].set_index("id")
     rates = pd.DataFrame(index=players.index)
-    cols = {"xg": 450, "xa": 450, "saves": 360, "dc": 270, "yc": 900, "rc": 3000}
+    kp = float(s.get("rate_prior_minutes", 450))
+    cols = {"xg": kp, "xa": kp, "saves": 360, "dc": 270, "yc": 900, "rc": 3000}
     if hist.empty:
         for c in cols:
             rates[c] = 0.0
@@ -343,6 +348,8 @@ def run(core, hist, matches, ov, s):
 
     pov = ov.get("player", {})
     podds = ov.get("player_odds", {})
+    # FPL assists per goal this season (FPL also credits fouls won, rebounds and own-goal assists).
+    apg = float(np.clip(hist["assists"].sum() / max(hist["goals"].sum(), 1), 0.6, 1.1)) if len(hist) else 0.9
 
     def pget(pid, key):
         return num(pov.get(str(pid), {}).get(key))
@@ -401,9 +408,22 @@ def run(core, hist, matches, ov, s):
         # share them out in proportion so the team's attack isn't understated (capped at +15%).
         grp_key = sl["fid"].values * 100 + team
         team_mins = pd.Series(M).groupby(grp_key).transform("sum").values
-        fill = np.clip(990.0 / np.maximum(team_mins, 1.0), 1.0, 1.15)
-        xg_model = carry_g.loc[pid].values * M / 90 * mult_att * fill
-        xa_model = carry_a.loc[pid].values * M / 90 * mult_att * fill
+        if s.get("team_split", True):
+            # Top-down: the team's expected goals in this match (from the ratings, odds or your CS%) are
+            # shared among its players by xG rate x expected minutes; assists likewise, scaled by FPL's
+            # assists-per-goal. Team and player numbers then always add up.
+            cover = np.clip(team_mins / 990.0, 0.0, 1.0)
+            lam_f = sl["lam_for"].values
+            wg = carry_g.loc[pid].values * M / 90
+            wa = carry_a.loc[pid].values * M / 90
+            sg = pd.Series(wg).groupby(grp_key).transform("sum").values
+            sa = pd.Series(wa).groupby(grp_key).transform("sum").values
+            xg_model = np.where(sg > 0, wg / np.maximum(sg, 1e-9), 0) * lam_f * (1 - s["own_goal_share"]) * cover
+            xa_model = np.where(sa > 0, wa / np.maximum(sa, 1e-9), 0) * lam_f * apg * cover
+        else:
+            fill = np.clip(990.0 / np.maximum(team_mins, 1.0), 1.0, 1.15)
+            xg_model = carry_g.loc[pid].values * M / 90 * mult_att * fill
+            xa_model = carry_a.loc[pid].values * M / 90 * mult_att * fill
 
         # Bookmaker odds for this gameweek (first match of a double gameweek).
         go = podds.get(str(gw), {})
