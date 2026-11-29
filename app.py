@@ -283,6 +283,10 @@ with bar[2].popover("Model", use_container_width=True, key="pop_model"):
         new["rate_prior_minutes"] = st.slider("xG/xA shrink toward position average (minutes)", 0, 1200,
                                               int(S["rate_prior_minutes"]), 30,
                                               help="Higher = trust a player's own numbers less until he has played more.")
+        new["past_season_minutes"] = st.slider("Past seasons count as up to N minutes", 0, 3000,
+                                               int(S["past_season_minutes"]), 150,
+                                               help="A player's xG/xA from the last two seasons is added to this "
+                                                    "season's, worth at most this many minutes. 0 = this season only.")
         c1, c2 = st.columns(2)
         new["dc_threshold_def"] = c1.number_input("DC threshold DEF", 1, 30, int(S["dc_threshold_def"]))
         new["dc_threshold_other"] = c2.number_input("DC threshold MID/FWD", 1, 30, int(S["dc_threshold_other"]))
