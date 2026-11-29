@@ -276,6 +276,13 @@ with bar[2].popover("Model", use_container_width=True, key="pop_model"):
         new["rating_odds_weight"] = st.slider("One fixture's odds count as N matches", 0.0, 10.0,
                                               float(S["rating_odds_weight"]), 0.5)
         new["minutes_half_life"] = st.slider("Minutes memory (gameweeks)", 1.0, 12.0, float(S["minutes_half_life"]), 0.5)
+        new["team_split"] = st.checkbox(
+            "Split each team's expected goals among its players", bool(S["team_split"]),
+            help="Top-down: the team's goals in a match are shared by xG rate x minutes, so team and player numbers "
+                 "always add up. Off = each player's rate times a fixture factor (older method).")
+        new["rate_prior_minutes"] = st.slider("xG/xA shrink toward position average (minutes)", 0, 1200,
+                                              int(S["rate_prior_minutes"]), 30,
+                                              help="Higher = trust a player's own numbers less until he has played more.")
         c1, c2 = st.columns(2)
         new["dc_threshold_def"] = c1.number_input("DC threshold DEF", 1, 30, int(S["dc_threshold_def"]))
         new["dc_threshold_other"] = c2.number_input("DC threshold MID/FWD", 1, 30, int(S["dc_threshold_other"]))
@@ -2014,9 +2021,13 @@ Everything you change is saved in `data/overrides.json` and kept between session
   the team ratings used for later gameweeks. They're saved in `data/odds_feed.json`.
 - **Minutes.** Start probability, minutes per start, chance of 60+ and sub appearances come from recent gameweeks,
   scaled by the FPL injury flag. Your xMins replaces this.
-- **Goals and assists.** Per-90 xG and xA, shrunk toward the position average, times minutes, adjusted for the
-  fixture. Anytime-scorer odds become `xG = −ln(1 − p) × P(plays)`, scaled to the team's goal line. Assist odds
-  get the same treatment plus an uplift, because FPL counts more assists than bookmakers.
+- **Goals and assists.** Top-down: each team's expected goals in a match (from the ratings, odds or your CS%)
+  are shared among its players by their xG per 90 (shrunk toward the position average) times expected minutes,
+  minus ~3% own goals. Assists are shared the same way, scaled by FPL's assists per goal this season.
+  Anytime-scorer odds become `xG = −ln(1 − p) × P(plays)`, scaled to the team's goal line. Assist odds get the
+  same treatment plus an uplift, because FPL counts more assists than bookmakers.
+- **Backtest (GW7–11, model run as of each week).** Correlation with actual points 0.57 vs 0.49–0.50 for form or
+  season average; the 20 top-rated players each week averaged 5.0 actual points vs 3.6–3.8.
 - **Everything else.**
   - Defensive contribution: chance of reaching the CBIT/CBIRT threshold.
   - Saves: Poisson, 1 point per 3.
