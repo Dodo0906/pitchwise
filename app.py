@@ -1891,7 +1891,7 @@ def render_leagues():
         st.caption(f"Couldn't load {len(errs)} of the teams (new or deleted entries); they're left out.")
 
     # ---- standings with projections
-    st.html(ui.heading("table", "Standings", f"with GW{gw} projections"))
+    st.html(ui.heading("table", "Standings", f"with GW{gw} projections · click a team to see its line-up"))
     cur = core["current_gw"]
     recs = []
     for r in rows:
@@ -1926,7 +1926,9 @@ def render_leagues():
            .format({xcol: "{:.1f}", hcol: "{:.1f}", "Beats you": "{:.0f}%", "Proj. rank": "{:.1f}", "Top GW": "{:.0f}%",
                     "Gap": "{:+d}", "Bank": "£{:.1f}m", "Value": "£{:.1f}m", "FT": "{:.0f}", "In common": "{:.0f}"},
                    na_rep="—"))
-    st.dataframe(sty, hide_index=True, use_container_width=True, height=min(38 + 35 * len(df), 740), column_config={
+    picked = st.dataframe(
+        sty, hide_index=True, use_container_width=True, height=min(38 + 35 * len(df), 740), placeholder="—",
+        key=f"lg_tbl_{lid}_{ss.get('lg_tbl_n', 0)}", on_select="rerun", selection_mode="single-cell", column_config={
         "Beats you": st.column_config.Column(help=f"Chance this manager outscores you in GW{gw} (simulated)"),
         "Proj. rank": st.column_config.Column(help=f"Average league rank after GW{gw} in the simulation"),
         "Top GW": st.column_config.Column(help=f"Chance of the highest GW{gw} score in this group"),
@@ -1937,6 +1939,44 @@ def render_leagues():
                                            "You: your plan on the Lineup pitch, after hits."),
     })
     st.html(ui.chip_legend())
+
+    def team_pitch(e, compact=False):
+        """A manager's projected line-up for next gameweek, on a pitch (compact: without the points spread)."""
+        t, mine = teams.get(e, {}), e == tid
+        xi, bench, cap, vice = A["lineups"][e]
+        new = {i for _, i in DSTATE[gw]["tr"]} if mine and DSTATE and gw in DSTATE else set()
+        card = lambda p: pitch_card(p, gw, xp, cap, vice, new)  # noqa: E731
+        rows_p = [[card(p) for p in sorted([q for q in xi if P.at[q, "pos"] == ps], key=lambda q: -xp.at[q, gw])]
+                  for ps in model.POS_LIST]
+        bank = (DSTATE[gw]["bank"] if DSTATE and gw in DSTATE else entry["bank"]) if mine else t.get("bank")
+        header = {"gw": gw, "title": f"{rmap[e]['team']} · GW{gw}", "ft": entry["ft"] if mine else t.get("ft"),
+                  "itb": bank, "xpts": tb.at[e, "xpts_next"]}
+        sims = None if compact else sim.simulate(slots, P["pos"], core["scoring"], rivals.mult_of(xi, cap), gw)
+        doc, height = pitch.render(rows_p, [card(p) for p in bench], header, sims, pal=PAL)
+        components.html(doc, height=height, scrolling=False)
+        st.caption("Your plan from the Lineup pitch." if mine else f"Squad as of their GW{cur} deadline. Line-up: "
+                   + ("the model's best XI and captain." if mode == "best" else "as they picked it last gameweek."))
+
+    def cb_close_team():
+        ss["lg_tbl_n"] = ss.get("lg_tbl_n", 0) + 1  # a new table key clears the clicked cell
+
+    cells = picked.selection.cells if picked else []
+    if cells:
+        e = df.index[cells[0][0]]
+        r = rmap[e]
+
+        @st.dialog(f"{r['team']} · {r['manager']}", width="medium", on_dismiss=cb_close_team)
+        def team_view():
+            t = teams.get(e, {})
+            st.html(ui.stat_strip([
+                ("Rank", f"#{r['rank']:,}", False), ("Total", f"{r['total']:,}", False),
+                (f"GW{cur}", f"{r['gw_points']}", False), (f"GW{gw} xPts", f"{tb.at[e, 'xpts_next']:.1f}", True),
+                ("Beats you" if e != tid else "Top GW",
+                 f"{100 * (tb.at[e, 'p_beat_me'] if e != tid else tb.at[e, 'p_top_gw']):.0f}%", False),
+                ("Chips left", " ".join(rivals.CHIP_ICON[x] for x in t.get("chips_left", [])) or "—", False)]))
+            team_pitch(e, compact=True)
+
+        team_view()
 
     # ---- ownership, threats and differentials
     st.html(ui.heading("target", f"Who can hurt you in GW{gw}"))
@@ -2019,18 +2059,7 @@ def render_leagues():
             tooltip=["GW", "Your lead"]).properties(height=200), use_container_width=True)
 
     if st.toggle(f"Show {rmap[rv]['team']} on the pitch", key=f"lg_pitch_{lid}_{rv}"):
-        t = teams.get(rv, {})
-        xi, bench, cap, vice = rv_lu
-        rows_p = [[pitch_card(p, gw, xp, cap, vice) for p in sorted([q for q in xi if P.at[q, "pos"] == ps],
-                                                                     key=lambda q: -xp.at[q, gw])]
-                  for ps in model.POS_LIST]
-        header = {"gw": gw, "title": f"{rmap[rv]['team']} · GW{gw}", "ft": t.get("ft"), "itb": t.get("bank"),
-                  "xpts": tb.at[rv, "xpts_next"]}
-        sims = sim.simulate(slots, P["pos"], core["scoring"], rm, gw)
-        doc, height = pitch.render(rows_p, [pitch_card(p, gw, xp, cap, vice) for p in bench], header, sims, pal=PAL)
-        components.html(doc, height=height, scrolling=False)
-        st.caption(f"Squad as of their GW{cur} deadline. Line-up: "
-                   + ("the model's best XI and captain." if mode == "best" else "as they picked it last gameweek."))
+        team_pitch(rv)
 
 
 if t_leagues.open:
