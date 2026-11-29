@@ -166,9 +166,19 @@ TS = core["teams"].set_index("id")["short"]
 TNAME = core["teams"].set_index("id")["name"]
 
 
+LABELS = (P["name"] + " · " + P["team_short"] + " " + P["pos"] + " £" + P["price"].map("{:.1f}".format)).to_dict()
+
+
 def label(pid):
-    r = P.loc[pid]
-    return f"{r['name']} · {r.team_short} {r.pos} £{r.price:.1f}"
+    return LABELS.get(pid, str(pid))  # built once per run: dropdowns list ~700 players
+
+
+def rerun_fragment():
+    """Rerun only the current section when possible (much faster than the whole page)."""
+    try:
+        st.rerun(scope="fragment")
+    except st.errors.StreamlitAPIException:
+        st.rerun()
 
 
 # --------------------------------------------------------------------------- welcome (first visit, no team yet)
@@ -308,13 +318,18 @@ _saved_sq = ov["solver"].get("squad") if ov["solver"].get("squad_for") == tid el
 my_squad = [p for p in (_saved_sq or fpl_ids) if p in P.index]
 
 # Your planned team (transfers, captaincy and substitutions made on the pitch), week by week.
-DSTATE = None
-if entry and len(my_squad) == 15:
-    _sell = {x["pid"]: x["sell_price"] for x in entry["squad"]}
-    _sell |= {int(k): float(v) for k, v in ov["solver"].get("sell", {}).items()}
-    DSTATE = draft.states(my_squad, float(entry["bank"]), int(entry["ft"]), _sell, P["price"], P["pos"], P["team"],
-                          xp, gws, draft.gw_data(ov.get("draft"), tid, gws[0]),
-                          1 + core["rules"].get("max_extra_free_transfers", 4))
+def compute_dstate(o):
+    """Recomputed from the saved edits each time, so the pitch can rerun on its own (it's cheap)."""
+    if not (entry and len(my_squad) == 15):
+        return None
+    sell = {x["pid"]: x["sell_price"] for x in entry["squad"]}
+    sell |= {int(k): float(v) for k, v in o["solver"].get("sell", {}).items()}
+    return draft.states(my_squad, float(entry["bank"]), int(entry["ft"]), sell, P["price"], P["pos"], P["team"],
+                        xp, gws, draft.gw_data(o.get("draft"), tid, gws[0]),
+                        1 + core["rules"].get("max_extra_free_transfers", 4))
+
+
+DSTATE = compute_dstate(ov)
 
 # --------------------------------------------------------------------------- header
 stats = []
@@ -330,9 +345,7 @@ if entry:
     stats.append(("Bank", f"£{entry['bank']:.1f}m", False))
     stats.append(("Free transfers", str(entry["ft"]), False))
     stats.append(("Squad value", f"£{P.loc[my_squad, 'price'].sum():.1f}m", False))
-if DSTATE:
-    stats.append((f"GW{gws[0]} xPts", f"{DSTATE[gws[0]]['xpts']:.1f}", True))
-elif len(my_squad) == 15:
+if len(my_squad) == 15:  # your current team (the pitch shows your plan's own number)
     _xi, _ = optimizer.best_xi(my_squad, xp[gws[0]], P["pos"])
     stats.append((f"GW{gws[0]} xPts", f"{xp.loc[_xi, gws[0]].sum() + xp.loc[_xi, gws[0]].max():.1f}", True))
 sub = (f"FPL planner · {entry['team_name']}" if entry else
@@ -1085,16 +1098,25 @@ def solver_plan_steps(res):
     return steps
 
 
-def draft_plan_steps():
+def draft_plan_steps(ds):
     return [{"gw": g, "squad": s["squad"], "xi": s["xi"], "cap": s["cap"], "vice": s["vice"], "bench": s["bench"],
              "tr": s["tr"], "ft": s["ft"], "itb": s["bank"], "hits": s["hits"], "chip": None}
-            for g, s in DSTATE.items()]
+            for g, s in ds.items()]
+
+
+@st.cache_data(max_entries=24, show_spinner="Building the plan report…")
+def cached_report(plan_json, base_json, ov_json, s_json, token):
+    core_, _, _ = load(token)
+    R_ = run_model(ov_json, s_json, token)
+    P_ = core_["players"].set_index("id")
+    eo = report.field_eo(P_, R_["xp"], R_["slots"], R_["gws"])
+    return report.analyse(json.loads(plan_json), P_, R_["xp"], R_["slots"], eo, json.loads(base_json),
+                          report.team_tiers(R_["base_att"], R_["base_conc"]), core_["scoring"])
 
 
 def render_plan_report(plan, key, base_squad):
-    eo = report.field_eo(P, xp, slots, gws)
-    A = report.analyse(plan, P, xp, slots, eo, base_squad or plan[0]["squad"],
-                       report.team_tiers(R["base_att"], R["base_conc"]), core["scoring"])
+    A = cached_report(json.dumps(plan, default=int, sort_keys=True),
+                      json.dumps([int(p) for p in (base_squad or plan[0]["squad"])]), model_ov(ov), S_JSON, ss.token)
     nm = lambda p: P.at[p, "name"]
     at_risk = sum(r["state"] == "At risk" for r in A["robust"])
     st.html(ui.stat_strip([
@@ -1526,7 +1548,7 @@ def pitch_card(p, gw, X, cap=None, vice=None, new=()):
             "chance": None if pd.isna(ch) else int(ch), "news": r.news}
 
 
-def editor_event(ev, gw):
+def editor_event(ev, gw, ds):
     """Apply one action from the interactive pitch (captain, lock, transfer, substitution, minutes...)."""
     err = []
     if ev.get("t") == "mins":
@@ -1542,7 +1564,7 @@ def editor_event(ev, gw):
         return None
 
     def f(o):
-        err.append(draft.apply(o, ev, tid, gws[0], gws, DSTATE, P["pos"], P["price"], P["team"]))
+        err.append(draft.apply(o, ev, tid, gws[0], gws, ds, P["pos"], P["price"], P["team"]))
     try:
         edit_ov(f)
     except Exception as e:  # noqa: BLE001 - never let one bad action break the page
@@ -1551,9 +1573,9 @@ def editor_event(ev, gw):
     return err[0] if err else None
 
 
-def render_team_editor(gw):
-    s = DSTATE[gw]
-    sol = ov["solver"]
+def render_team_editor(gw, ds, o):
+    s = ds[gw]
+    sol = o["solver"]
     locks = set(sol.get("lock_gw", {}).get(str(gw), []))
     bans = set(sol.get("ban_gw", {}).get(str(gw), []))
     new = set(s["squad"]) - set(my_squad)
@@ -1585,46 +1607,54 @@ def render_team_editor(gw):
             "lock": [int(p) for p in locks], "ban": [int(p) for p in bans],
             "new_here": [int(i) for _, i in s["tr"]], "clubs": {str(int(t)): int(n) for t, n in s["clubs"].items()},
             "players": players, "cands": cands}
-    ev = PITCH_EDITOR(css=parts["css"], body=parts["body"], height=parts["height"], data=data, pal=PAL,
-                      key="pitch_editor", default=None)
-    if ev and ev.get("n") != ss.get("pe_n"):
-        ss["pe_n"] = ev["n"]
-        err = editor_event(ev, gw)
-        if err:
-            ss["pe_err"] = err
-        st.rerun()
+    PITCH_EDITOR(css=parts["css"], body=parts["body"], height=parts["height"], data=data, pal=PAL,
+                 key="pitch_editor", default=None)  # actions are applied at the top of render_lineup
     if ss.get("pe_err"):
         st.toast(ss.pop("pe_err"))
 
-    G = draft.gw_data(ov.get("draft"), tid, gws[0])
+    G = draft.gw_data(o.get("draft"), tid, gws[0])
     changed = [g for g in gws if str(g) in G]
     c = st.columns([5, 1.4, 1.4], vertical_alignment="center")
     c[0].html('<div class="fp-hint">Click a player for captain, lock / ban and transfers (with the points '
               'difference for every week). Drag a player onto another, or use <b>SUB</b>, to make a substitution. '
               'Lock / ban are used by the Solver for that gameweek.</div>')
     if c[1].button(f"Reset GW{gw}", use_container_width=True, disabled=str(gw) not in G, key="btn_reset_draftgw"):
-        editor_event({"t": "reset_gw", "gw": gw}, gw)
-        st.rerun()
+        editor_event({"t": "reset_gw", "gw": gw}, gw, ds)
+        rerun_fragment()
     if c[2].button("Reset all", use_container_width=True, disabled=not changed, key="btn_reset_draft"):
-        editor_event({"t": "reset_all", "gw": gw}, gw)
-        st.rerun()
+        editor_event({"t": "reset_all", "gw": gw}, gw, ds)
+        rerun_fragment()
     lines = []
     for g in gws:
-        sg = DSTATE[g]
+        sg = ds[g]
         if sg["tr"]:
             moves = ", ".join(f"{nm(o)} → {nm(i)}" for o, i in sg["tr"])
             hit = f" · <span style='color:var(--fp-neg)'>−{4 * sg['hits']}</span>" if sg["hits"] else ""
             lines.append(f"<b>GW{g}</b> {html.escape(moves)}{hit}")
     if lines:
         st.html('<div class="fp-hint">Planned transfers: ' + " &nbsp;·&nbsp; ".join(lines) + "</div>")
-    with st.expander("Plan report for this team: swing, health, robustness, points DNA, fixtures", key="exp_report"):
-        render_plan_report(draft_plan_steps(), "team", my_squad)
+    if st.toggle("Plan report for this team: swing, health, robustness, points DNA, fixtures", key="tg_report",
+                 help="Calculated only while switched on, so the pitch stays fast"):
+        render_plan_report(draft_plan_steps(ds), "team", my_squad)
 
 
+@st.fragment
 def render_lineup():
+    """Its own fragment: actions on the pitch rerun only this tab, not the whole page."""
+    # Apply a pitch action first, so this run already draws the result (one server pass per action).
+    ev = ss.get("pitch_editor")
+    if isinstance(ev, dict) and ev.get("n") and ev.get("n") != ss.get("pe_n"):
+        ss["pe_n"] = ev["n"]
+        err = editor_event(ev, int(ev.get("gw", gws[0])), compute_dstate(store.load()))
+        if err:
+            ss["pe_err"] = err
+        if ev.get("t") == "mins":
+            st.rerun()  # minutes change the projections: the whole page has to update
+    o = store.load()
+    ds = compute_dstate(o)
     plan = ss.get("plan")
     has_plan = bool(plan and plan.get("plan"))
-    srcs = (["My team"] if DSTATE else []) + (["Solver plan"] if has_plan else [])
+    srcs = (["My team"] if ds else []) + (["Solver plan"] if has_plan else [])
     if not srcs:
         if entry_err:
             st.warning(f"Couldn't load team {tid}: {entry_err}")
@@ -1637,7 +1667,7 @@ def render_lineup():
     if src == "My team":
         gw = c[1].segmented_control("Gameweek", gws, default=gws[0], format_func=lambda g: f"GW{g}",
                                     key="lu_gw_team") or gws[0]
-        render_team_editor(gw)
+        render_team_editor(gw, ds, o)
         return
     steps = {g["gw"]: g for g in plan["plan"]} if src == "Solver plan" else None
     X = ss.plan_xp if steps else xp
