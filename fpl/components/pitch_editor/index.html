@@ -23,7 +23,36 @@ SEND("streamlit:componentReady", {apiVersion: 1});
 
 function emit(ev) {
   ev.n = Date.now() + "-" + Math.random().toString(36).slice(2);
+  optimistic(ev);
   SEND("streamlit:setComponentValue", {value: ev, dataType: "json"});
+}
+
+// Show the result straight away; the server's redraw a moment later confirms it (or undoes it with a message).
+function optimistic(ev) {
+  const el = (pid) => root.querySelector(`.pl[data-pid="${pid}"]`);
+  if (ev.t === "swap") {
+    const a = el(ev.a), b = el(ev.b);
+    if (!a || !b || (D.xi.includes(ev.a) === D.xi.includes(ev.b))) return;
+    const ta = document.createElement("span");
+    a.before(ta); b.before(a); ta.replaceWith(b);
+    const ab = a.classList.contains("bench"), bb = b.classList.contains("bench");
+    a.classList.toggle("bench", bb); b.classList.toggle("bench", ab);
+    a.classList.add("pending"); b.classList.add("pending");
+  } else if (ev.t === "cap" || ev.t === "vice") {
+    const cls = ev.t === "cap" ? "cap" : "vice", txt = ev.t === "cap" ? "C" : "V";
+    root.querySelectorAll(`.badge.${cls}`).forEach((x) => x.remove());
+    const target = el(ev.pid);
+    if (target) {
+      target.querySelectorAll(".badge.cap, .badge.vice").forEach((x) => x.remove());
+      const s = document.createElement("span");
+      s.className = `badge ${cls}`; s.textContent = txt;
+      target.querySelector(".shirt").appendChild(s);
+    }
+    closePop();
+  } else {
+    closePop();
+    root.classList.add("busy");
+  }
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const fmt = (v, d = 1) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(d);
@@ -34,6 +63,8 @@ function editorCss(p) {
   :root{--e-panel:${p.panel};--e-panel2:${p.panel2};--e-line:${p.line};--e-text:${p.text};--e-mute:${p.mute};
     --e-acc:${p.acc};--e-acc-rgb:${p.acc_rgb};--e-neg:${p.neg};--e-neg-rgb:${p.neg_rgb};--e-ink:${p.acc_ink}}
   .pl[data-pid]{cursor:pointer;transition:transform .12s}
+  .pl.pending{opacity:.75}
+  #root.busy{opacity:.7;transition:opacity .15s}
   .pl[data-pid]:hover{transform:translateY(-2px)}
   .pl.pick .shirt, .pl.over .shirt{outline:2px dashed var(--e-acc);outline-offset:4px;border-radius:12px}
   .pl.open .shirt{outline:2px solid var(--e-acc);outline-offset:4px;border-radius:12px}
@@ -87,6 +118,7 @@ function render() {
   document.getElementById("ecss").textContent = editorCss(A.pal);
   closePop();
   document.querySelectorAll(".pop").forEach((x) => x.remove());
+  root.classList.remove("busy");
   root.innerHTML = A.body;
   setSwap(null);
   root.querySelectorAll(".pl[data-pid]").forEach((el) => {
