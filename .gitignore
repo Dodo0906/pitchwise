@@ -1,0 +1,12 @@
+# Runtime data: caches, your local edits, fetched odds and any saved API key
+data/
+*.tmp
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets and local tool settings
+.streamlit/secrets.toml
+.claude/
