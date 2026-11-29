@@ -325,7 +325,11 @@ if tid:
     except Exception as e:  # noqa: BLE001
         entry_err = str(e)
 fpl_ids = [x["pid"] for x in entry["squad"]] if entry else []
-_saved_sq = ov["solver"].get("squad") if ov["solver"].get("squad_for") == tid else None
+# A squad edited in Solver holds transfers FPL doesn't show yet, so it only counts until that deadline:
+# after it FPL's own picks are right again, and an old edit must not hide them.
+SQ_KEYS = ("squad", "squad_for", "squad_gw")
+_sv = ov["solver"]
+_saved_sq = _sv.get("squad") if _sv.get("squad_for") == tid and _sv.get("squad_gw") == core["next_gw"] else None
 my_squad = [p for p in (_saved_sq or fpl_ids) if p in P.index]
 
 # Your planned team (transfers, captaincy and substitutions made on the pitch), week by week.
@@ -1445,13 +1449,22 @@ def render_solver():
     if not scratch:
         with st.expander("Squad and selling prices (edit if you've already made transfers this week)", key="exp_squad"):
             opts = sorted(P.index, key=lambda p: (model.POS_LIST.index(P.at[p, "pos"]), P.at[p, "name"]))
+            sq_key = f"sq_{tid}_{core['next_gw']}_{ss.ver}"
+
+            def cb_squad():
+                # Saved only when you change it yourself, and only for this deadline.
+                sel = list(ss[sq_key])
+                if set(sel) == set(fpl_ids):
+                    edit_ov(lambda o: [o["solver"].pop(k, None) for k in SQ_KEYS])
+                else:
+                    edit_ov(lambda o: o["solver"].update(squad=sel, squad_for=tid, squad_gw=core["next_gw"]))
+
             squad = st.multiselect(
-                "Squad (15). The FPL API only shows transfers after the deadline, so add pending ones here.",
-                opts, default=my_squad, format_func=label, key=f"sq_{ss.ver}")
-            if squad != (_saved_sq or fpl_ids):
-                edit_ov(lambda o: o["solver"].update(squad=squad, squad_for=tid))
+                f"Squad (15). The FPL API only shows transfers after the deadline, so add pending ones here "
+                f"(used until the GW{core['next_gw']} deadline).",
+                opts, default=my_squad, format_func=label, key=sq_key, on_change=cb_squad)
             if _saved_sq and st.button("Reset squad to FPL"):
-                edit_ov(lambda o: o["solver"].pop("squad", None))
+                edit_ov(lambda o: [o["solver"].pop(k, None) for k in SQ_KEYS])
                 ss.ver += 1
                 st.rerun()
             est = {x["pid"]: x for x in entry["squad"]}
@@ -1676,6 +1689,16 @@ def render_lineup():
     c = st.columns([2, 5])
     src = c[0].segmented_control("Show", srcs, key="lu_src") or srcs[0]
     if src == "My team":
+        if _saved_sq and set(_saved_sq) != set(fpl_ids):
+            outs = ", ".join(P.at[p, "name"] for p in fpl_ids if p not in _saved_sq)
+            ins = ", ".join(P.at[p, "name"] for p in _saved_sq if p not in fpl_ids)
+            nc = st.columns([5, 1.4], vertical_alignment="center")
+            nc[0].html(f'<div class="fp-hint">Starting from the squad you edited in <b>Solver</b>, not your FPL team: '
+                      f'{html.escape(outs)} → {html.escape(ins)}</div>')
+            if nc[1].button("Use FPL squad", key="btn_lu_fpl_squad", use_container_width=True):
+                edit_ov(lambda o: [o["solver"].pop(k, None) for k in SQ_KEYS])
+                ss.ver += 1
+                st.rerun(scope="app")
         gw = c[1].segmented_control("Gameweek", gws, default=gws[0], format_func=lambda g: f"GW{g}",
                                     key="lu_gw_team") or gws[0]
         render_team_editor(gw, ds, o)
