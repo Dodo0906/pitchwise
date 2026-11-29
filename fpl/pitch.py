@@ -39,10 +39,7 @@ R_SLEEVE = "M72 9 L92 22 L83 42 L73 37 Z"
 
 
 def shirt_svg(uid: str, team: str, team_id: int, is_gk: bool) -> str:
-    body, sleeve, stripe, trim = KITS.get(team, DEFAULT_KIT)
-    if is_gk:
-        body = sleeve = GK_KITS[team_id % len(GK_KITS)]
-        stripe, trim = None, "#1a1a1a"
+    body, sleeve, stripe, trim = KITS.get(team, DEFAULT_KIT)  # goalkeepers wear their club's shirt too
     stripes = ""
     if stripe:
         stripes = "".join(f'<rect x="{c - 4}" y="0" width="8" height="100" fill="{stripe}"/>' for c in (33, 50, 67))

@@ -8,7 +8,7 @@ import json
 import math
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import altair as alt
 import numpy as np
@@ -109,6 +109,30 @@ def save_and_rerun(o):
     st.rerun()
 
 
+def visitor_tz():
+    """The visitor's browser time zone, so times read right on the shared site too (server runs on UTC)."""
+    name = getattr(st.context, "timezone", None)
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+            return ZoneInfo(name)
+        except Exception:  # noqa: BLE001 - unknown name or no tz database
+            pass
+    off = getattr(st.context, "timezone_offset", None)
+    if off is not None:
+        return timezone(-timedelta(minutes=int(off)))
+    return None
+
+
+VTZ = visitor_tz()
+
+
+def local_time(iso):
+    """FPL's UTC timestamp -> the visitor's local time."""
+    dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    return dt.astimezone(VTZ) if VTZ else dt.astimezone()
+
+
 def heat(v, lo, hi):
     if v is None or pd.isna(v) or hi <= lo:
         return ""
@@ -147,34 +171,73 @@ def label(pid):
     return f"{r['name']} · {r.team_short} {r.pos} £{r.price:.1f}"
 
 
-# --------------------------------------------------------------------------- sidebar
-with st.sidebar:
-    components.html(ui.theme_switch(PAL), height=46)
-    st.html(ui.section("idcard", "Setup"))
-    tid_txt = st.text_input(
-        "Your FPL team ID", value=str(ov["solver"].get("team_id") or ""), placeholder="e.g. 1234567",
-        help="Open your Points page on the FPL site: it's the number in fantasy.premierleague.com/entry/<ID>/event/…")
-    tid = int(tid_txt) if tid_txt.strip().isdigit() else None
-    if tid != ov["solver"].get("team_id"):
-        edit_ov(lambda o: o["solver"].__setitem__("team_id", tid))
-        ov = store.load()
-    if tid and st.query_params.get("team") != str(tid):
-        st.query_params["team"] = str(tid)
-    elif not tid and "team" in st.query_params:
-        del st.query_params["team"]
-    horizon = st.slider("Gameweeks to plan ahead", 1, 8, int(S["horizon"]))
-    if st.button("Refresh my team" if WEB else "Refresh FPL data", use_container_width=True, key="btn_refresh",
-                 help="Reload your squad from FPL. Player data refreshes on its own every 30 minutes." if WEB else None):
-        if WEB:  # on the shared site only your own team is reloaded; FPL data refreshes on its own
-            load_team.clear()
-        else:
-            data.clear_cache()
-            st.cache_data.clear()
-            ss.token += 1
-        st.rerun()
+# --------------------------------------------------------------------------- welcome (first visit, no team yet)
+ID_HELP = ("On the FPL site open the Points page: your ID is the number in the address, "
+           "fantasy.premierleague.com/entry/1234567/event/…")
 
-    st.divider()
-    st.html(ui.section("sliders", "Model"))
+
+def set_team(v):
+    v = (v or "").strip()
+    if v and not v.isdigit():
+        return False
+    edit_ov(lambda o: o["solver"].__setitem__("team_id", int(v) if v else None))
+    if v:
+        st.query_params["team"] = v
+    elif "team" in st.query_params:
+        del st.query_params["team"]
+    return True
+
+
+if not ov["solver"].get("team_id") and not ss.get("explore"):
+    _, mid, _ = st.columns([1, 1.5, 1])
+    with mid:
+        st.html(ui.welcome())
+        with st.form("welcome_form", border=False):
+            v = st.text_input("Your FPL team ID", placeholder="Your FPL team ID, e.g. 1234567",
+                              label_visibility="collapsed")
+            go = st.form_submit_button("Open my team", type="primary", use_container_width=True, key="btn_welcome")
+        if go:
+            if v.strip() and set_team(v):
+                st.rerun()
+            st.error("A team ID is a number, e.g. 1234567.")
+        st.html(f'<div class="fp-hint" style="text-align:center">{html.escape(ID_HELP)}</div>')
+        c = st.columns([1, 1, 1])
+        if c[1].button("Explore without a team", type="tertiary", use_container_width=True, key="btn_explore"):
+            ss["explore"] = True
+            st.rerun()
+    st.html(ui.footer())
+    st.stop()
+
+# --------------------------------------------------------------------------- top bar (header is drawn above it later)
+tid = ov["solver"].get("team_id")
+if tid and st.query_params.get("team") != str(tid):
+    st.query_params["team"] = str(tid)
+HEADER = st.container()
+bar = st.columns([1.5, 1.7, 1, 1.1, 1.9], vertical_alignment="center", gap="small")
+with bar[0].popover(f"Team {tid}" if tid else "Add your team", use_container_width=True, key="pop_team"):
+    with st.form("team_form", border=False):
+        v = st.text_input("Your FPL team ID", value=str(tid or ""), placeholder="e.g. 1234567", help=ID_HELP)
+        if st.form_submit_button("Open team", type="primary", use_container_width=True, key="btn_teamgo"):
+            if set_team(v):
+                ss.pop("explore", None) if not v.strip() else None
+                st.rerun()
+            st.error("A team ID is a number, e.g. 1234567.")
+horizon = bar[1].slider("Plan ahead", 1, 8, int(S["horizon"]), format="%d GWs", label_visibility="collapsed",
+                        help="How many gameweeks to plan ahead")
+if bar[3].button("Refresh", use_container_width=True, key="btn_refresh",
+                 help="Reload your squad from FPL. Player data refreshes on its own every 30 minutes." if WEB
+                 else "Reload everything from FPL"):
+    if WEB:  # on the shared site only your own team is reloaded; FPL data refreshes on its own
+        load_team.clear()
+    else:
+        data.clear_cache()
+        st.cache_data.clear()
+        ss.token += 1
+    st.rerun()
+with bar[4]:
+    components.html(ui.theme_switch(PAL), height=44)
+with bar[2].popover("Model", use_container_width=True, key="pop_model"):
+    st.html(ui.section("sliders", "Model settings"))
     new = {"horizon": horizon}
     new["goal_odds_weight"] = st.slider(
         "Trust in scorer odds", 0.0, 1.0, float(S["goal_odds_weight"]), 0.05,
@@ -206,13 +269,13 @@ with st.sidebar:
         c1, c2 = st.columns(2)
         new["dc_threshold_def"] = c1.number_input("DC threshold DEF", 1, 30, int(S["dc_threshold_def"]))
         new["dc_threshold_other"] = c2.number_input("DC threshold MID/FWD", 1, 30, int(S["dc_threshold_other"]))
-    if st.button("Reset model settings", use_container_width=True):
+    if st.button("Reset model settings", use_container_width=True, key="btn_reset_model"):
         edit_ov(lambda o: o.__setitem__("settings", {}))
         st.rerun()
-    changed = {k: v for k, v in new.items() if S.get(k) != v}
-    if changed:
-        edit_ov(lambda o: o["settings"].update(changed))
-        S.update(changed)
+changed = {k: v for k, v in new.items() if S.get(k) != v}
+if changed:
+    edit_ov(lambda o: o["settings"].update(changed))
+    S.update(changed)
 
 # --------------------------------------------------------------------------- model
 S_JSON = json.dumps(S, sort_keys=True)
@@ -257,7 +320,7 @@ if entry and len(my_squad) == 15:
 stats = []
 ev = core["events"].set_index("id")
 if core["next_gw"] in ev.index:
-    dl = datetime.fromisoformat(str(ev.at[core["next_gw"], "deadline_time"]).replace("Z", "+00:00")).astimezone()
+    dl = local_time(ev.at[core["next_gw"], "deadline_time"])
     left = dl - datetime.now(dl.tzinfo)
     secs = max(0, int(left.total_seconds()))
     stats.append((f"GW{core['next_gw']} deadline", dl.strftime("%a %d %b %H:%M"), False))
@@ -273,8 +336,9 @@ elif len(my_squad) == 15:
     _xi, _ = optimizer.best_xi(my_squad, xp[gws[0]], P["pos"])
     stats.append((f"GW{gws[0]} xPts", f"{xp.loc[_xi, gws[0]].sum() + xp.loc[_xi, gws[0]].max():.1f}", True))
 sub = (f"FPL planner · {entry['team_name']}" if entry else
-       "FPL planner · " + ("couldn't load your team" if entry_err else "add your team ID in the sidebar"))
-st.html(ui.header(sub, stats))
+       "FPL planner · " + ("couldn't load your team" if entry_err else "exploring: add your team with Team below"))
+with HEADER:
+    st.html(ui.header(sub, stats))
 
 t_lineup, t_proj, t_fix, t_players, t_teams, t_solve, t_leagues, t_help = st.tabs(
     ["Lineup", "Projections", "Fixtures", "Players", "Teams", "Solver", "Leagues", "Help"])
@@ -629,7 +693,7 @@ with t_fix:
     for r in f_gw.itertuples():
         with st.container(border=True):
             c = st.columns([2.3, 2.7, 2.7, 1.6], vertical_alignment="center", gap="medium")
-            ko = (datetime.fromisoformat(str(r.kickoff).replace("Z", "+00:00")).astimezone().strftime("%a %d %b %H:%M")
+            ko = (local_time(r.kickoff).strftime("%a %d %b %H:%M")
                   if r.kickoff else "")
             c[0].html(ui.match_label(f"m{r.fid}", TS[r.home], int(r.home), TS[r.away], int(r.away), ko,
                                      f"{r.lam_h:.2f} – {r.lam_a:.2f}"))
@@ -1284,7 +1348,7 @@ def render_solver():
     scratch = mode != "My FPL team"
     squad, sell, ft = [], {}, 1
     if not scratch and not entry:
-        st.info("Add your FPL team ID in the sidebar to plan from your squad.")
+        st.info("Add your FPL team ID with **Team** at the top to plan from your squad.")
         return
 
     c = st.columns(4)
@@ -1560,7 +1624,7 @@ def render_lineup():
     if not srcs:
         if entry_err:
             st.warning(f"Couldn't load team {tid}: {entry_err}")
-        st.info("Add your FPL team ID in the sidebar, or run the Solver, to see a line-up on the pitch.")
+        st.info("Add your FPL team ID with **Team** at the top, or run the Solver, to see a line-up on the pitch.")
         return
     if ss.get("lu_src") not in srcs:
         ss["lu_src"] = srcs[0]
@@ -1648,7 +1712,7 @@ def mult_label(m, owned=False):
 
 def render_leagues():
     if not tid:
-        st.info("Add your FPL team ID in the sidebar to see your leagues.")
+        st.info("Add your FPL team ID with **Team** at the top to see your leagues.")
         return
     if len(my_squad) != 15:
         st.warning(f"Couldn't load your squad{': ' + entry_err if entry_err else ''}.")
@@ -1893,14 +1957,14 @@ with t_leagues:
 with t_help:
     st.markdown(r"""
 ### Quick start
-1. Put your **team ID** in the sidebar. Your squad shows up in **Lineup**.
+1. Enter your **team ID** (or change it with **Team** at the top). Your squad shows up in **Lineup**.
 2. In **Fixtures**, press **Fetch odds** to pull bookmaker prices automatically (free key from
    the-odds-api.com), drag the clean-sheet sliders, or tap **Odds** to type prices yourself.
 3. In **Players**, adjust minutes, xG, xA and bonus with sliders, or enter scorer and assist odds.
 4. Press **Find the best plan** in **Solver**, then look at each week in **Lineup**.
 5. In **Leagues**, pick one of your leagues to see every rival's projected points, chips, threats and a
    head-to-head view.
-6. Switch between the dark and light theme with the **Auto / Dark / Light** switch at the top of the sidebar
+6. **Model** at the top holds the model settings. Switch the theme with **Auto / Dark / Light** at the top
    (the page reloads; your edits are kept).
 
 Everything you change is saved in `data/overrides.json` and kept between sessions.
