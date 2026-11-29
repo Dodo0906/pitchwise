@@ -1,0 +1,45 @@
+# Midnight & Mint: an eye-friendly blue-slate dark theme and a matching light theme.
+# The app follows your system setting until you pick one with the switch in the sidebar.
+
+[theme]
+font = "sans serif"
+baseRadius = "medium"
+showSidebarBorder = true
+
+[theme.dark]
+primaryColor = "#7FF0C4"
+backgroundColor = "#121822"
+secondaryBackgroundColor = "#1A2230"
+textColor = "#E6EBF2"
+borderColor = "#2A3546"
+linkColor = "#7FF0C4"
+greenColor = "#7FF0C4"
+redColor = "#FF7A85"
+dataframeHeaderBackgroundColor = "#1A2230"
+dataframeBorderColor = "#2A3546"
+
+[theme.dark.sidebar]
+backgroundColor = "#0E131B"
+secondaryBackgroundColor = "#1A2230"
+
+[theme.light]
+primaryColor = "#0E8A6A"
+backgroundColor = "#F4F7FA"
+secondaryBackgroundColor = "#E7EDF3"
+textColor = "#172033"
+borderColor = "#D3DCE6"
+linkColor = "#0E8A6A"
+greenColor = "#0E8A6A"
+redColor = "#C9374A"
+dataframeHeaderBackgroundColor = "#EAF0F5"
+dataframeBorderColor = "#D9E1EA"
+
+[theme.light.sidebar]
+backgroundColor = "#EAF0F5"
+secondaryBackgroundColor = "#DCE4EC"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

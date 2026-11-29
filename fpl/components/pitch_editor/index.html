@@ -1,0 +1,250 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style id="pcss"></style>
+<style id="ecss"></style>
+</head>
+<body>
+<div id="root"></div>
+<div id="banner" class="banner" hidden></div>
+<script>
+// Pitchwise pitch editor: a small Streamlit component without a build step.
+const SEND = (type, data) => window.parent.postMessage(Object.assign({isStreamlitMessage: true, type}, data || {}), "*");
+let A = null, D = null, pop = null, swapFrom = null, sortKey = "delta", query = "", tab = "transfer";
+const root = document.getElementById("root"), banner = document.getElementById("banner");
+
+window.addEventListener("message", (e) => {
+  const m = e.data;
+  if (!m || m.type !== "streamlit:render") return;
+  A = m.args; D = A.data; render();
+});
+SEND("streamlit:componentReady", {apiVersion: 1});
+
+function emit(ev) {
+  ev.n = Date.now() + "-" + Math.random().toString(36).slice(2);
+  SEND("streamlit:setComponentValue", {value: ev, dataType: "json"});
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const fmt = (v, d = 1) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(d);
+const P = (pid) => D.players[String(pid)];
+
+function editorCss(p) {
+  return `
+  :root{--e-panel:${p.panel};--e-panel2:${p.panel2};--e-line:${p.line};--e-text:${p.text};--e-mute:${p.mute};
+    --e-acc:${p.acc};--e-acc-rgb:${p.acc_rgb};--e-neg:${p.neg};--e-neg-rgb:${p.neg_rgb};--e-ink:${p.acc_ink}}
+  .pl[data-pid]{cursor:pointer;transition:transform .12s}
+  .pl[data-pid]:hover{transform:translateY(-2px)}
+  .pl.pick .shirt, .pl.over .shirt{outline:2px dashed var(--e-acc);outline-offset:4px;border-radius:12px}
+  .pl.open .shirt{outline:2px solid var(--e-acc);outline-offset:4px;border-radius:12px}
+  .banner{position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:60;background:var(--e-acc);color:var(--e-ink);
+    font-weight:700;font-size:13px;padding:7px 14px;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+  .pop{position:absolute;z-index:50;width:min(600px,calc(100vw - 16px));background:var(--e-panel);border:1px solid var(--e-line);
+    border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.45);color:var(--e-text);overflow:hidden}
+  .pop .hd{display:flex;align-items:flex-start;gap:10px;padding:12px 14px 4px}
+  .pop .pn{font-size:20px;font-weight:800;line-height:1.1}
+  .pop .meta{color:var(--e-mute);font-size:13px;margin-top:3px}
+  .pop .gwl{margin-left:auto;color:var(--e-acc);font-weight:800;font-size:14px;padding-top:3px}
+  .pop .x{background:none;border:0;color:var(--e-mute);font-size:22px;line-height:1;cursor:pointer;padding:0 2px}
+  .acts{display:flex;gap:6px;padding:8px 14px 10px;flex-wrap:wrap;align-items:center}
+  .acts button{min-width:40px;height:32px;padding:0 11px;border-radius:8px;border:1px solid var(--e-line);background:var(--e-panel2);
+    color:var(--e-text);font-weight:700;font-size:12.5px;letter-spacing:.4px;cursor:pointer;font-family:inherit}
+  .acts button:hover{border-color:var(--e-acc)}
+  .acts button.on{background:rgba(var(--e-acc-rgb),.16);color:var(--e-acc);border-color:var(--e-acc)}
+  .acts button.ban.on{background:rgba(var(--e-neg-rgb),.16);color:var(--e-neg);border-color:var(--e-neg)}
+  .acts .sp{flex:1}
+  .tabs{display:flex;border-bottom:1px solid var(--e-line);margin:0 4px}
+  .tabs button{flex:1;background:none;border:0;border-bottom:2px solid transparent;color:var(--e-mute);font-weight:700;font-size:13px;
+    letter-spacing:.6px;padding:9px 0;cursor:pointer;font-family:inherit}
+  .tabs button.on{color:var(--e-text);border-bottom-color:var(--e-acc)}
+  .tools{display:flex;gap:8px;padding:10px 14px 6px;align-items:center}
+  .tools input,.tools select{height:32px;border-radius:8px;border:1px solid var(--e-line);background:var(--e-panel2);color:var(--e-text);
+    padding:0 10px;font-size:14px;font-family:inherit}
+  .tools input{flex:1;min-width:0}
+  .tools label{color:var(--e-mute);font-size:12px;display:flex;align-items:center;gap:6px}
+  .scroll{max-height:300px;overflow:auto;border-top:1px solid var(--e-line)}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th{position:sticky;top:0;background:var(--e-panel2);color:var(--e-mute);text-align:left;font-weight:600;padding:7px 8px;font-size:12.5px;z-index:1}
+  td{padding:7px 8px;border-top:1px solid var(--e-line);white-space:nowrap}
+  td.r,th.r{text-align:right}
+  tr.c{cursor:pointer} tr.c:hover td{background:rgba(var(--e-acc-rgb),.09)}
+  tr.no td{opacity:.42;cursor:not-allowed}
+  .pos{color:var(--e-acc);font-weight:700} .neg{color:var(--e-neg);font-weight:700}
+  .strip{display:flex;gap:3px} .strip i{width:11px;height:11px;border-radius:3px;display:inline-block}
+  .foot{padding:8px 14px 12px;color:var(--e-mute);font-size:12px;border-top:1px solid var(--e-line)}
+  .edit{padding:14px}
+  .edit .row2{display:flex;align-items:center;gap:12px;margin:8px 0 12px}
+  .edit input[type=range]{flex:1;accent-color:var(--e-acc)}
+  .edit .val{font-weight:800;font-size:18px;min-width:44px;text-align:right}
+  .edit button{height:34px;padding:0 16px;border-radius:9px;border:0;background:var(--e-acc);color:var(--e-ink);font-weight:700;cursor:pointer;font-family:inherit}
+  .edit p{color:var(--e-mute);font-size:12.5px;margin:6px 0 0}
+  .note{padding:10px 14px;color:var(--e-mute);font-size:12.5px}
+  `;
+}
+
+function render() {
+  document.getElementById("pcss").textContent = A.css;
+  document.getElementById("ecss").textContent = editorCss(A.pal);
+  closePop();
+  document.querySelectorAll(".pop").forEach((x) => x.remove());
+  root.innerHTML = A.body;
+  setSwap(null);
+  root.querySelectorAll(".pl[data-pid]").forEach((el) => {
+    const pid = +el.dataset.pid;
+    el.draggable = true;
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (swapFrom !== null) {
+        if (swapFrom !== pid) emit({t: "swap", gw: D.gw, a: swapFrom, b: pid});
+        setSwap(null);
+        return;
+      }
+      openPop(pid, el);
+    });
+    el.addEventListener("dragstart", (ev) => { closePop(); ev.dataTransfer.setData("text/plain", String(pid)); el.classList.add("pick"); });
+    el.addEventListener("dragend", () => root.querySelectorAll(".pick,.over").forEach((x) => x.classList.remove("pick", "over")));
+    el.addEventListener("dragover", (ev) => { ev.preventDefault(); el.classList.add("over"); });
+    el.addEventListener("dragleave", () => el.classList.remove("over"));
+    el.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      const a = +ev.dataTransfer.getData("text/plain");
+      if (a && a !== pid) emit({t: "swap", gw: D.gw, a, b: pid});
+    });
+  });
+  SEND("streamlit:setFrameHeight", {height: A.height});
+}
+
+function setSwap(pid) {
+  swapFrom = pid;
+  root.querySelectorAll(".pl.pick").forEach((x) => x.classList.remove("pick"));
+  if (pid === null) { banner.hidden = true; return; }
+  const el = root.querySelector(`.pl[data-pid="${pid}"]`);
+  if (el) el.classList.add("pick");
+  banner.textContent = `Substitute ${P(pid).n}: click the player to swap with (Esc to cancel)`;
+  banner.hidden = false;
+}
+
+function closePop() {
+  if (pop) pop.remove();
+  pop = null;
+  root.querySelectorAll(".pl.open").forEach((x) => x.classList.remove("open"));
+}
+
+document.addEventListener("click", (e) => { if (pop && !pop.contains(e.target)) closePop(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closePop(); setSwap(null); } });
+
+function openPop(pid, el) {
+  closePop();
+  el.classList.add("open");
+  const p = P(pid), inXi = D.xi.includes(pid);
+  const isNew = D.new_here.includes(pid);
+  pop = document.createElement("div");
+  pop.className = "pop";
+  pop.addEventListener("click", (e) => e.stopPropagation());
+  const on = (c) => (c ? " on" : "");
+  pop.innerHTML = `
+    <div class="hd"><div><div class="pn">${esc(p.n)}</div>
+      <div class="meta">${esc(p.t)} · ${p.p} · £${p.c.toFixed(1)}${p.s != null && Math.abs(p.s - p.c) > 0.05 ? ` · sells £${p.s.toFixed(1)}` : ""} · ${p.x[D.k].toFixed(1)} xPts</div></div>
+      <div class="gwl">GW${D.gw}</div><button class="x" title="Close">×</button></div>
+    <div class="acts">
+      <button data-a="cap" class="${on(D.cap === pid)}" ${inXi ? "" : "disabled"} title="Captain">C</button>
+      <button data-a="vice" class="${on(D.vice === pid)}" ${inXi ? "" : "disabled"} title="Vice-captain">VC</button>
+      <button data-a="lock" class="lock${on(D.lock.includes(pid))}" title="Must be in your squad this gameweek (solver)">LOCK</button>
+      <button data-a="ban" class="ban${on(D.ban.includes(pid))}" title="Must not be in your squad this gameweek (solver)">BAN</button>
+      <button data-a="sub" title="Swap with another player in your team">SUB</button>
+      <span class="sp"></span>
+      ${isNew ? `<button data-a="undo" title="Undo this transfer">UNDO TRANSFER</button>` : ""}
+    </div>
+    <div class="tabs"><button data-t="transfer" class="${on(tab === "transfer")}">TRANSFER</button><button data-t="edit" class="${on(tab === "edit")}">EDIT</button></div>
+    <div class="tb"></div>`;
+  pop.querySelector(".x").onclick = closePop;
+  pop.querySelectorAll(".acts button[data-a]").forEach((b) => b.onclick = () => {
+    const a = b.dataset.a;
+    if (a === "sub") { closePop(); setSwap(pid); return; }
+    if (a === "undo") { emit({t: "undo", gw: D.gw, pid}); return; }
+    emit({t: a, gw: D.gw, pid});
+  });
+  pop.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+    tab = b.dataset.t;
+    pop.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+    fill(pid);
+  });
+  document.body.appendChild(pop);
+  fill(pid);
+  place(el);
+}
+
+function place(el) {
+  const r = el.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+  const H = Math.max(A.height, document.documentElement.scrollHeight);
+  let left = r.left + r.width / 2 - w / 2 + window.scrollX;
+  left = Math.max(8, Math.min(left, document.documentElement.clientWidth - w - 8));
+  let top = r.bottom + 8 + window.scrollY;
+  if (top + h > H - 8) top = r.top - h - 8 + window.scrollY;
+  top = Math.max(8, Math.min(top, H - h - 8));
+  pop.style.left = left + "px";
+  pop.style.top = top + "px";
+}
+
+function fill(pid) {
+  const box = pop.querySelector(".tb"), p = P(pid), k = D.k;
+  if (tab === "edit") {
+    const m = Math.round(p.m || 0);
+    box.innerHTML = `<div class="edit"><b>Expected minutes in GW${D.gw}</b>
+      <div class="row2"><input type="range" min="0" max="90" step="1" value="${m}"><span class="val">${m}′</span><button>Save</button></div>
+      <p>Changes this player's projection for GW${D.gw} only. xG, xA, bonus and odds are in the Players tab.</p></div>`;
+    const rg = box.querySelector("input"), val = box.querySelector(".val");
+    rg.oninput = () => val.textContent = rg.value + "′";
+    box.querySelector("button").onclick = () => emit({t: "mins", gw: D.gw, pid, v: +rg.value});
+    return;
+  }
+  box.innerHTML = `<div class="tools"><input class="q" placeholder="Search players" value="${esc(query)}">
+      <label>Sort <select class="sort"><option value="delta">Δ rest of plan</option><option value="gw">GW${D.gw} xPts</option><option value="price">Price</option></select></label></div>
+    <div class="scroll"><table><thead><tr><th>Name</th><th>Team</th><th class="r">£</th><th class="r">GW</th><th class="r">Δ</th><th>Difference by week</th></tr></thead><tbody></tbody></table></div>
+    <div class="foot">Δ = extra expected points from GW${D.gw} to GW${D.gws[D.gws.length - 1]} if you swap ${esc(p.n)} for that player. Squares: each week, green = better, red = worse. Bank £${D.bank.toFixed(1)}m.</div>`;
+  const sel = box.querySelector(".sort");
+  sel.value = sortKey;
+  sel.onchange = () => { sortKey = sel.value; rows(pid); };
+  const qi = box.querySelector(".q");
+  qi.oninput = () => { query = qi.value; rows(pid); };
+  rows(pid);
+}
+
+function rows(pid) {
+  const p = P(pid), k = D.k, budget = D.bank + (p.s != null ? p.s : p.c);
+  const q = query.trim().toLowerCase();
+  let list = (D.cands[p.p] || []).filter((c) => !D.squad.includes(c)).map((c) => {
+    const x = P(c);
+    let delta = 0;
+    const cells = [];
+    for (let j = k; j < D.gws.length; j++) {
+      const d = x.x[j] - p.x[j];
+      delta += d;
+      cells.push(d);
+    }
+    const clubs = (D.clubs[String(x.tid)] || 0) - (x.tid === p.tid ? 1 : 0);
+    let why = "";
+    if (x.c > budget + 0.001) why = `£${(x.c - budget).toFixed(1)}m short`;
+    else if (clubs >= 3) why = "already 3 from this club";
+    return {c, x, delta, cells, why};
+  });
+  if (q) list = list.filter((r) => (r.x.n + " " + r.x.f + " " + r.x.t).toLowerCase().includes(q));
+  const key = {delta: (r) => -r.delta, gw: (r) => -r.x.x[k], price: (r) => -r.x.c}[sortKey];
+  list.sort((a, b) => key(a) - key(b));
+  list = list.slice(0, 120);
+  const sq = (d) => {
+    const a = Math.min(1, Math.abs(d) / 2.5);
+    if (Math.abs(d) < 0.15) return `background:rgba(128,128,128,.35)`;
+    return d > 0 ? `background:rgba(var(--e-acc-rgb),${0.3 + 0.7 * a})` : `background:rgba(var(--e-neg-rgb),${0.3 + 0.7 * a})`;
+  };
+  pop.querySelector("tbody").innerHTML = list.map((r) => `
+    <tr class="${r.why ? "no" : "c"}" data-c="${r.c}" title="${r.why ? esc(r.why) : "Transfer in " + esc(r.x.n)}">
+      <td>${esc(r.x.n)}</td><td>${esc(r.x.t)}</td><td class="r">${r.x.c.toFixed(1)}</td><td class="r">${r.x.x[k].toFixed(1)}</td>
+      <td class="r ${r.delta >= 0 ? "pos" : "neg"}">${fmt(r.delta)}</td>
+      <td><span class="strip">${r.cells.map((d) => `<i style="${sq(d)}" title="${fmt(d, 2)}"></i>`).join("")}</span></td></tr>`).join("")
+    || `<tr><td colspan="6" class="note">No players match.</td></tr>`;
+  pop.querySelectorAll("tr.c").forEach((tr) => tr.onclick = () => emit({t: "transfer", gw: D.gw, out: pid, in: +tr.dataset.c}));
+}
+</script>
+</body>
+</html>
