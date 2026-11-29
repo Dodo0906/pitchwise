@@ -1543,7 +1543,11 @@ def editor_event(ev, gw):
 
     def f(o):
         err.append(draft.apply(o, ev, tid, gws[0], gws, DSTATE, P["pos"], P["price"], P["team"]))
-    edit_ov(f)
+    try:
+        edit_ov(f)
+    except Exception as e:  # noqa: BLE001 - never let one bad action break the page
+        print("pitch editor error:", repr(e), ev, flush=True)
+        return "Couldn't apply that change. Try again, or reset this gameweek."
     return err[0] if err else None
 
 

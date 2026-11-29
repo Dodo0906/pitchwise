@@ -66,6 +66,7 @@ def apply(o: dict, ev: dict, team_id, base_gw, gws, st_all: dict, pos, price, te
     if d.get("for") != team_id or d.get("base") != base_gw:
         d.clear()
         d.update({"for": team_id, "base": base_gw, "gws": {}})
+    d.setdefault("gws", {})  # saving drops empty dicts, so an emptied draft comes back without "gws"
     t, g = ev.get("t"), int(ev.get("gw", base_gw))
     G = d["gws"].setdefault(str(g), {})
     s = st_all[g]
