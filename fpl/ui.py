@@ -70,6 +70,7 @@ KEYED_ICONS = [
     ("exp_eo", "summary", "list"), ("exp_squad", "summary", "lineup"), ("exp_more", "summary", "sliders"),
     ("exp_fixnums", "summary", "table"), ("exp_report", "summary", "projections"), ("exp_rules", "summary", "list"),
     ("btn_chips", "button", "spark"), ("btn_addrule", "button", "check"),
+    ("pop_team", "button", "idcard"), ("pop_model", "button", "sliders"), ("btn_welcome", "button", "lineup"),
 ]
 _PART = {"button": "button p", "label": '[data-testid="stWidgetLabel"] p', "summary": "summary p"}
 
@@ -183,6 +184,16 @@ button[kind="primary"] p, button[kind="primaryFormSubmit"] p {{ color: var(--fp-
 .fp-gw .cap {{ display:inline-flex; align-items:center; gap:4px; }}
 .fp-gw .hit {{ color: var(--fp-neg); font-weight:700; }}
 .fp-total {{ font-size:15px; margin: 4px 0 12px; color: var(--fp-text); }} .fp-total b {{ color: var(--fp-acc); font-size: 20px; }}
+.fp-welcome {{ text-align: center; margin: 7vh 0 18px; color: var(--fp-text); }}
+.fp-logo.big {{ width: 76px; height: 76px; border-radius: 22px; margin: 0 auto 16px; }}
+.fp-logo.big .ic {{ width: 46px; height: 46px; }}
+.fp-welcome .t {{ font-size: 42px; font-weight: 800; letter-spacing: .3px; line-height: 1.1; }}
+.fp-welcome .s {{ color: var(--fp-mute); font-size: 16px; margin-top: 6px; }}
+.fp-welcome .feats {{ display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 22px 0 26px; }}
+.fp-welcome .feats > span {{ display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px; border-radius: 999px;
+  background: var(--fp-card); border: 1px solid var(--fp-line); font-size: 13.5px; }}
+.fp-welcome .feats .ic {{ color: var(--fp-acc); }}
+.fp-welcome .ask {{ font-size: 17px; font-weight: 700; }}
 .fp-mat {{ border-collapse: separate; border-spacing: 8px; margin: 4px 0 10px; color: var(--fp-text); }}
 .fp-mat th {{ font-weight: 600; font-size: 13.5px; color: var(--fp-mute); text-align: left; padding: 0 12px 0 0; }}
 .fp-mat td {{ padding: 0; text-align: center; border-radius: 10px; }}
@@ -209,6 +220,15 @@ def header(title_sub: str, stats: list[tuple[str, str, bool]]) -> str:
     return (f'<div class="fp-header"><div class="fp-brand"><div class="fp-logo">{icon("pitch")}</div><div>'
             f'<div class="fp-title">Pitchwise</div><div class="fp-sub">{html.escape(title_sub)}</div></div></div>'
             f'<div class="fp-stats">{cells}</div></div>')
+
+
+def welcome() -> str:
+    feats = [("lineup", "Plan transfers on the pitch"), ("ticket", "Odds-driven projections you can edit"),
+             ("solver", "Solver with chips and rules"), ("leagues", "Mini-league rival analysis")]
+    chips = "".join(f"<span>{icon(n)}{html.escape(t)}</span>" for n, t in feats)
+    return (f'<div class="fp-welcome"><div class="fp-logo big">{icon("pitch")}</div>'
+            '<div class="t">Pitchwise</div><div class="s">The FPL planner with nothing behind a paywall</div>'
+            f'<div class="feats">{chips}</div><div class="ask">Enter your FPL team ID to start</div></div>')
 
 
 def footer() -> str:

@@ -78,8 +78,10 @@ How the website behaves:
 
 ## Look
 
-- Two themes in the Midnight & Mint palette (dark and light). Switch with **Auto / Dark / Light** at the top of
-  the sidebar. The page reloads when you switch; your edits are kept.
+- No sidebar: first-time visitors get a welcome page with one box for their FPL team ID. After that a slim bar
+  under the header holds **Team**, the planning horizon, **Model** (model settings), **Refresh** and the theme.
+- Two themes in the Midnight & Mint palette (dark and light). Switch with **Auto / Dark / Light** in the bar.
+  The page reloads when you switch; your edits are kept.
 - The app's own vector icons (`fpl/icons.py`), no emojis.
 
 ## Data
