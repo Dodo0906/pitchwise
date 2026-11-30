@@ -19,7 +19,7 @@ import streamlit.components.v1 as components
 
 from pathlib import Path
 
-from fpl import data, draft, icons, model, odds, optimizer, pitch, report, rivals, sim, store, ui
+from fpl import data, draft, icons, model, odds, optimizer, pitch, report, rivals, share, sim, store, ui
 from fpl.model import num
 
 LOGO = Path(__file__).resolve().parent / "assets" / "logo.svg"
@@ -180,8 +180,68 @@ def set_team(v):
     return True
 
 
+# --------------------------------------------------------------------------- shared plans (?plan=… links)
+def fixture_label(core_, team, gw):
+    ts = core_["teams"].set_index("id")["short"]
+    fx_ = core_["fixtures"]
+    f = fx_[(fx_["event"] == gw) & ((fx_["team_h"] == team) | (fx_["team_a"] == team))].sort_values("kickoff_time")
+    return ", ".join(f"{ts[r.team_a]} (H)" if r.team_h == team else f"{ts[r.team_h]} (a)" for r in f.itertuples())
+
+
+def share_info(core_, pids, gw):
+    """What the share picture needs to know about each player."""
+    P_ = core_["players"].set_index("id")
+    return {int(p): {"name": P_.at[p, "name"], "team": P_.at[p, "team_short"], "team_id": int(P_.at[p, "team"]),
+                     "pos": P_.at[p, "pos"], "opp": fixture_label(core_, P_.at[p, "team"], gw)}
+            for p in set(pids) if p in P_.index}
+
+
+def share_window(svg, gw, query="", text=""):
+    components.html(share.widget_html(svg, query, f"pitchwise-gw{gw}.png", text, PAL, can_send=bool(query)),
+                    height=640 if query else 570)
+
+
+@st.dialog("Share your plan", width="medium")
+def share_dialog(plan, info):
+    st.caption("Send the picture, or a link that opens this plan on Pitchwise.")
+    share_window(share.card_svg(plan, info), plan["g"], "plan=" + share.encode(plan),
+                 f"My GW{plan['g']} plan on Pitchwise:")
+
+
+def cb_close_shared():
+    ss["shared_seen"] = st.query_params.get("plan")
+    if "plan" in st.query_params:
+        del st.query_params["plan"]
+
+
+def show_shared(core_):
+    """A friend opened a plan link: show that plan in a window (their own saved team is left alone)."""
+    q = st.query_params.get("plan")
+    if not q or ss.get("shared_seen") == q:
+        return
+    plan = share.decode(q, set(int(p) for p in core_["players"]["id"]))
+    if not plan:
+        ss["shared_seen"] = q
+        st.toast("That plan link is broken or incomplete.")
+        return
+    pids = plan["xi"] + plan["b"] + [p for t in plan["tr"] for p in t[1:]]
+    svg = share.card_svg(plan, share_info(core_, pids, plan["g"]))
+
+    @st.dialog("A plan shared with you", width="medium", on_dismiss=cb_close_shared)
+    def shared_view():
+        st.caption("Made on Pitchwise. The expected points are the ones the sender saw when they shared it.")
+        share_window(svg, plan["g"])
+
+    shared_view()
+
+
 if not ov["solver"].get("team_id") and not ss.get("explore"):
     warm_up()
+    if st.query_params.get("plan"):
+        try:
+            show_shared(load(ss.token)[0])
+        except Exception as e:  # noqa: BLE001
+            print("shared plan:", e, flush=True)
     _, mid, _ = st.columns([1, 1.5, 1])
     with mid:
         st.html(ui.welcome())
@@ -207,6 +267,7 @@ except Exception as e:  # noqa: BLE001
     st.error(f"Couldn't reach the FPL API and there is no cached copy yet.\n\n{e}")
     st.stop()
 STAMP = core.get("stamp")
+show_shared(core)
 
 if WEB:
     _r = odds.auto_refresh(core)  # shared match odds, at most twice a day with the owner's key
@@ -1661,14 +1722,23 @@ def render_team_editor(gw, ds, o):
 
     G = draft.gw_data(o.get("draft"), tid, gws[0])
     changed = [g for g in gws if str(g) in G]
-    c = st.columns([5, 1.4, 1.4], vertical_alignment="center")
+    c = st.columns([4.4, 1.3, 1.3, 1.3], vertical_alignment="center")
     c[0].html('<div class="fp-hint">Click a player for captain, lock / ban and transfers (with the points '
               'difference for every week). Drag a player onto another, or use <b>SUB</b>, to make a substitution. '
               'Lock / ban are used by the Solver for that gameweek.</div>')
-    if c[1].button(f"Reset GW{gw}", use_container_width=True, disabled=str(gw) not in G, key="btn_reset_draftgw"):
+    if c[1].button("Share", type="primary", use_container_width=True, key="btn_share",
+                   help="A picture of this gameweek's team and your planned transfers, and a link that opens it"):
+        xi_, bench_ = [int(p) for p in s["xi"]], [int(p) for p in s["bench"]]
+        trs = [[int(g), int(a), int(b)] for g in gws for a, b in ds[g]["tr"]]
+        plan = {"n": entry["team_name"] if entry else "", "g": int(gw), "xi": xi_, "b": bench_,
+                "c": int(s["cap"]), "vc": int(s["vice"]), "x": {str(p): round(float(xp.at[p, gw]), 1) for p in xi_ + bench_},
+                "t": round(float(s["xpts"]), 1), "h": int(s["hits"]), "tr": trs, "in": [int(p) for p in new]}
+        share_dialog(share.decode(share.encode(plan), set(int(p) for p in P.index)),
+                     share_info(core, xi_ + bench_ + [p for t in trs for p in t[1:]], gw))
+    if c[2].button(f"Reset GW{gw}", use_container_width=True, disabled=str(gw) not in G, key="btn_reset_draftgw"):
         editor_event({"t": "reset_gw", "gw": gw}, gw, ds)
         rerun_fragment()
-    if c[2].button("Reset all", use_container_width=True, disabled=not changed, key="btn_reset_draft"):
+    if c[3].button("Reset all", use_container_width=True, disabled=not changed, key="btn_reset_draft"):
         editor_event({"t": "reset_all", "gw": gw}, gw, ds)
         rerun_fragment()
     lines = []
