@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import requests
 
 BASE = "https://fantasy.premierleague.com/api/"
 ROOT = Path(__file__).resolve().parent.parent
-CACHE_DIR = ROOT / "data" / "cache"
+CACHE_DIR = Path(os.environ.get("PITCHWISE_CACHE_DIR") or ROOT / "data" / "cache")
 HEADERS = {"User-Agent": "Mozilla/5.0 (Pitchwise FPL planner)"}
 POS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 
@@ -34,7 +38,10 @@ def get(path: str, ttl: float | None = 1800, key: str | None = None):
         if f.exists():  # offline or API hiccup: fall back to the stale copy
             return json.loads(f.read_text(encoding="utf-8"))
         raise
-    f.write_text(json.dumps(data), encoding="utf-8")
+    # Written to a temporary file first, so a visitor reading at the same moment never sees half a file.
+    tmp = f.with_name(f"{f.name}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, f)
     return data
 
 
@@ -49,8 +56,7 @@ def clear_cache():
 # --------------------------------------------------------------------------- core
 
 def load_core() -> dict:
-    bs = get("bootstrap-static/")
-    fx = get("fixtures/")
+    bs, fx = get_many([("bootstrap-static/",), ("fixtures/",)])
 
     teams = pd.DataFrame(bs["teams"])[["id", "name", "short_name"]].rename(columns={"short_name": "short"})
     events = pd.DataFrame(bs["events"])[["id", "deadline_time", "finished", "data_checked", "is_current", "is_next"]]
@@ -102,18 +108,22 @@ def load_core() -> dict:
     }
 
 
+def get_many(calls: list[tuple], workers: int = 8) -> list:
+    """Several get() calls at once: (path, ttl, key) tuples, results in the same order."""
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(calls)))) as ex:
+        return list(ex.map(lambda c: get(*c), calls))
+
+
 def load_history(core: dict):
     """Per-player per-gameweek stats for finished gameweeks, plus per-match team xG."""
     events = core["events"]
     players = core["players"].set_index("id")
-    fixtures = core["fixtures"].set_index("id")
+    done = [ev for ev in events.itertuples() if ev.finished]
+    # Downloaded together: one by one this was most of a cold start (finished weeks are then kept for good).
+    lives = get_many([(f"event/{ev.id}/live/", None if ev.data_checked else 900,
+                       f"final_event_{ev.id}_live" if ev.data_checked else None) for ev in done])
     rows = []
-    for ev in events.itertuples():
-        if not ev.finished:
-            continue
-        final = bool(ev.data_checked)
-        live = get(f"event/{ev.id}/live/", ttl=None if final else 900,
-                   key=f"final_event_{ev.id}_live" if final else None)
+    for ev, live in zip(done, lives):
         for e in live["elements"]:
             st = e["stats"]
             fix_ids = [x["fixture"] for x in e.get("explain", [])]
@@ -132,19 +142,14 @@ def load_history(core: dict):
         return hist, pd.DataFrame(columns=["fid", "gw", "home", "away", "xg_h", "xg_a", "g_h", "g_a"])
 
     # Team xG per finished match = sum of its players' xG (split evenly in double gameweeks).
-    xg = {}
-    for r in hist.itertuples():
-        if r.xg <= 0 or not r.fixtures or r.pid not in players.index:
-            continue
-        team = players.at[r.pid, "team"]
-        share = r.xg / len(r.fixtures)
-        for fid in r.fixtures:
-            if fid not in fixtures.index:
-                continue
-            f = fixtures.loc[fid]
-            side = "h" if f.team_h == team else "a" if f.team_a == team else None
-            if side:
-                xg[(fid, side)] = xg.get((fid, side), 0.0) + share
+    h = hist[(hist["xg"] > 0) & hist["pid"].isin(players.index)][["pid", "xg", "fixtures"]]
+    h = h[h["fixtures"].str.len() > 0]
+    h = h.assign(share=h["xg"] / h["fixtures"].str.len(), team=h["pid"].map(players["team"])).explode("fixtures")
+    h["fixtures"] = h["fixtures"].astype(int)
+    fx = core["fixtures"].set_index("id")[["team_h", "team_a"]]
+    h = h.join(fx, on="fixtures", how="inner")
+    h["side"] = np.where(h["team"] == h["team_h"], "h", np.where(h["team"] == h["team_a"], "a", ""))
+    xg = h[h["side"] != ""].groupby(["fixtures", "side"])["share"].sum().to_dict()
     fin = core["fixtures"][core["fixtures"]["finished"]]
     matches = pd.DataFrame({
         "fid": fin["id"], "gw": fin["event"], "home": fin["team_h"], "away": fin["team_a"],
@@ -191,18 +196,29 @@ def free_transfers(history: dict, next_gw: int, max_ft: int = 5) -> int:
 
 def load_entry(team_id: int, core: dict) -> dict:
     players = core["players"].set_index("id")
-    entry = get(f"entry/{team_id}/", ttl=300)
-    hist = get(f"entry/{team_id}/history/", ttl=300)
-    gw = entry.get("current_event") or core["current_gw"]
-    picks = get(f"entry/{team_id}/event/{gw}/picks/", ttl=300)
+
+    def safe(path):
+        try:
+            return get(path, ttl=300)
+        except Exception:  # noqa: BLE001
+            return None
+
+    # All at once; the picks are guessed for the current gameweek and fetched again only if that was wrong.
+    cg = core["current_gw"]
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        f_entry = ex.submit(get, f"entry/{team_id}/", 300)
+        f_hist = ex.submit(get, f"entry/{team_id}/history/", 300)
+        f_tr = ex.submit(safe, f"entry/{team_id}/transfers/")
+        f_pk = ex.submit(safe, f"entry/{team_id}/event/{cg}/picks/")
+        entry, hist, transfers, picks = f_entry.result(), f_hist.result(), f_tr.result(), f_pk.result()
+    gw = entry.get("current_event") or cg
+    if picks is None or gw != cg:
+        picks = get(f"entry/{team_id}/event/{gw}/picks/", ttl=300)
+    transfers = transfers or []
     fh_events = {c["event"] for c in hist.get("chips", []) if c["name"] == "freehit"}
     if picks.get("active_chip") == "freehit" and gw > 1:
         # A Free Hit squad reverts, so the squad you carry forward is the previous one.
         picks = get(f"entry/{team_id}/event/{gw - 1}/picks/", ttl=300)
-    try:
-        transfers = get(f"entry/{team_id}/transfers/", ttl=300)
-    except Exception:
-        transfers = []
 
     bought = {}
     for t in sorted(transfers, key=lambda t: t["time"]):
