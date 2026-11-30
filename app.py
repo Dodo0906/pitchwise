@@ -7,6 +7,7 @@ import html
 import json
 import math
 import os
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -73,7 +74,20 @@ PARTS = [("pts_app", "Appearance", PAL["mute"]), ("pts_goals", "Goals", PAL["acc
 def load(token):
     core = data.load_core()
     hist, matches = data.load_history(core)
+    core["stamp"] = time.time()  # results computed from this data are cached under this stamp
     return core, hist, matches
+
+
+@st.cache_resource(ttl=1500, show_spinner=False)
+def warm_up():
+    """Download the FPL data in the background while a first-time visitor types their team ID."""
+    def go():
+        try:
+            data.load_history(data.load_core())
+        except Exception as e:  # noqa: BLE001
+            print("warm-up:", e, flush=True)
+    threading.Thread(target=go, daemon=True).start()
+    return True
 
 
 @st.cache_data(ttl=300, show_spinner="Loading your team…")
@@ -83,7 +97,8 @@ def load_team(team_id, token):
 
 
 @st.cache_data(max_entries=32, show_spinner=False)
-def run_model(ov_json, s_json, token):
+def run_model(ov_json, s_json, token, stamp=None):
+    """stamp: the data's load time, so projections are redone when the FPL data is refreshed."""
     core, hist, matches = load(token)
     return model.run(core, hist, matches, json.loads(ov_json), json.loads(s_json))
 
@@ -140,22 +155,63 @@ def heat(v, lo, hi):
     return f"background-color: rgba({PAL['acc_rgb']},{0.04 + (0.42 if THEME == 'light' else 0.5) * a:.2f})"
 
 
-try:
-    core, hist, matches = load(ss.token)
-except Exception as e:  # noqa: BLE001
-    st.error(f"Couldn't reach the FPL API and there is no cached copy yet.\n\n{e}")
-    st.stop()
-
-if WEB:
-    _r = odds.auto_refresh(core)  # shared match odds, at most twice a day with the owner's key
-    if _r and _r != "ok":
-        print("odds auto-refresh:", _r, flush=True)
 ov = store.load()
 # A team ID in the link (?team=123) wins, so friends can bookmark or share their own view.
 _qt = st.query_params.get("team")
 if _qt and _qt.isdigit() and int(_qt) != ov["solver"].get("team_id"):
     edit_ov(lambda o: o["solver"].__setitem__("team_id", int(_qt)))
     ov = store.load()
+
+# --------------------------------------------------------------------------- welcome (first visit, no team yet)
+# Shown straight away, without waiting for the FPL data: that downloads in the background meanwhile.
+ID_HELP = ("On the FPL site open the Points page: your ID is the number in the address, "
+           "fantasy.premierleague.com/entry/1234567/event/…")
+
+
+def set_team(v):
+    v = (v or "").strip()
+    if v and not v.isdigit():
+        return False
+    edit_ov(lambda o: o["solver"].__setitem__("team_id", int(v) if v else None))
+    if v:
+        st.query_params["team"] = v
+    elif "team" in st.query_params:
+        del st.query_params["team"]
+    return True
+
+
+if not ov["solver"].get("team_id") and not ss.get("explore"):
+    warm_up()
+    _, mid, _ = st.columns([1, 1.5, 1])
+    with mid:
+        st.html(ui.welcome())
+        with st.form("welcome_form", border=False):
+            v = st.text_input("Your FPL team ID", placeholder="Your FPL team ID, e.g. 1234567",
+                              label_visibility="collapsed")
+            go = st.form_submit_button("Open my team", type="primary", use_container_width=True, key="btn_welcome")
+        if go:
+            if v.strip() and set_team(v):
+                st.rerun()
+            st.error("A team ID is a number, e.g. 1234567.")
+        st.html(f'<div class="fp-hint" style="text-align:center">{html.escape(ID_HELP)}</div>')
+        c = st.columns([1, 1, 1])
+        if c[1].button("Explore without a team", type="tertiary", use_container_width=True, key="btn_explore"):
+            ss["explore"] = True
+            st.rerun()
+    st.html(ui.footer())
+    st.stop()
+
+try:
+    core, hist, matches = load(ss.token)
+except Exception as e:  # noqa: BLE001
+    st.error(f"Couldn't reach the FPL API and there is no cached copy yet.\n\n{e}")
+    st.stop()
+STAMP = core.get("stamp")
+
+if WEB:
+    _r = odds.auto_refresh(core)  # shared match odds, at most twice a day with the owner's key
+    if _r and _r != "ok":
+        print("odds auto-refresh:", _r, flush=True)
 FEED = (ss.get("_feed_own") or odds.load_feed()) if WEB else odds.load_feed()
 USE_FEED = bool(FEED) and ov["odds"].get("use", True)
 FEED_FX = FEED.get("fixtures", {}) if USE_FEED else {}
@@ -180,43 +236,6 @@ def rerun_fragment():
     except st.errors.StreamlitAPIException:
         st.rerun()
 
-
-# --------------------------------------------------------------------------- welcome (first visit, no team yet)
-ID_HELP = ("On the FPL site open the Points page: your ID is the number in the address, "
-           "fantasy.premierleague.com/entry/1234567/event/…")
-
-
-def set_team(v):
-    v = (v or "").strip()
-    if v and not v.isdigit():
-        return False
-    edit_ov(lambda o: o["solver"].__setitem__("team_id", int(v) if v else None))
-    if v:
-        st.query_params["team"] = v
-    elif "team" in st.query_params:
-        del st.query_params["team"]
-    return True
-
-
-if not ov["solver"].get("team_id") and not ss.get("explore"):
-    _, mid, _ = st.columns([1, 1.5, 1])
-    with mid:
-        st.html(ui.welcome())
-        with st.form("welcome_form", border=False):
-            v = st.text_input("Your FPL team ID", placeholder="Your FPL team ID, e.g. 1234567",
-                              label_visibility="collapsed")
-            go = st.form_submit_button("Open my team", type="primary", use_container_width=True, key="btn_welcome")
-        if go:
-            if v.strip() and set_team(v):
-                st.rerun()
-            st.error("A team ID is a number, e.g. 1234567.")
-        st.html(f'<div class="fp-hint" style="text-align:center">{html.escape(ID_HELP)}</div>')
-        c = st.columns([1, 1, 1])
-        if c[1].button("Explore without a team", type="tertiary", use_container_width=True, key="btn_explore"):
-            ss["explore"] = True
-            st.rerun()
-    st.html(ui.footer())
-    st.stop()
 
 # --------------------------------------------------------------------------- top bar (header is drawn above it later)
 tid = ov["solver"].get("team_id")
@@ -300,7 +319,7 @@ if changed:
 
 # --------------------------------------------------------------------------- model
 S_JSON = json.dumps(S, sort_keys=True)
-R = run_model(model_ov(ov), S_JSON, ss.token)
+R = run_model(model_ov(ov), S_JSON, ss.token, STAMP)
 gws, slots, xp, D, fx = R["gws"], R["slots"], R["xp"], R["defaults"], R["fixtures"]
 if not gws or slots.empty:
     st.warning("No upcoming fixtures found.")
@@ -850,7 +869,7 @@ def render_player_editor(pid):
     base["player"].pop(str(pid), None)
     for g in base["player_odds"].values():
         g.pop(str(pid), None)
-    RB = run_model(model_ov(base), S_JSON, ss.token)
+    RB = run_model(model_ov(base), S_JSON, ss.token, STAMP)
     yours, mod = xp.loc[pid], RB["xp"].loc[pid]
     edited = pid in edited_ids
 
@@ -1123,9 +1142,9 @@ def draft_plan_steps(ds):
 
 
 @st.cache_data(max_entries=24, show_spinner="Building the plan report…")
-def cached_report(plan_json, base_json, ov_json, s_json, token):
+def cached_report(plan_json, base_json, ov_json, s_json, token, stamp=None):
     core_, _, _ = load(token)
-    R_ = run_model(ov_json, s_json, token)
+    R_ = run_model(ov_json, s_json, token, stamp)
     P_ = core_["players"].set_index("id")
     eo = report.field_eo(P_, R_["xp"], R_["slots"], R_["gws"])
     return report.analyse(json.loads(plan_json), P_, R_["xp"], R_["slots"], eo, json.loads(base_json),
@@ -1134,7 +1153,8 @@ def cached_report(plan_json, base_json, ov_json, s_json, token):
 
 def render_plan_report(plan, key, base_squad):
     A = cached_report(json.dumps(plan, default=int, sort_keys=True),
-                      json.dumps([int(p) for p in (base_squad or plan[0]["squad"])]), model_ov(ov), S_JSON, ss.token)
+                      json.dumps([int(p) for p in (base_squad or plan[0]["squad"])]), model_ov(ov), S_JSON, ss.token,
+                      STAMP)
     nm = lambda p: P.at[p, "name"]
     at_risk = sum(r["state"] == "At risk" for r in A["robust"])
     st.html(ui.stat_strip([
@@ -1768,9 +1788,9 @@ def load_league_teams(entry_ids):
 
 
 @st.cache_data(max_entries=8, show_spinner=False)
-def league_analysis(ov_json, s_json, token, rows_json, teams_json, squad_t, me, mode, plan_json="{}"):
+def league_analysis(ov_json, s_json, token, rows_json, teams_json, squad_t, me, mode, plan_json="{}", stamp=None):
     core_, _, _ = load(token)
-    R_ = run_model(ov_json, s_json, token)
+    R_ = run_model(ov_json, s_json, token, stamp)
     teams = {int(k): v for k, v in json.loads(teams_json).items()}
     plan = {int(g): v for g, v in json.loads(plan_json).items()}
     teams[me] = {**teams.get(me, {}), "squad": list(squad_t)}  # your squad after this week's planned transfers
@@ -1861,7 +1881,7 @@ def render_leagues():
     with st.spinner("Simulating the next gameweek…"):
         A = league_analysis(model_ov(ov), S_JSON, ss.token, json.dumps(rows, sort_keys=True),
                             json.dumps(teams, sort_keys=True), tuple(my_now), tid, mode,
-                            json.dumps(plan_me, sort_keys=True))
+                            json.dumps(plan_me, sort_keys=True), STAMP)
     tb, gw = A["table"], A["gw"]
     rows = sorted([r for r in rows if r["entry"] in tb.index], key=lambda r: r["rank"])
     rmap = {r["entry"]: r for r in rows}
