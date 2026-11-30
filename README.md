@@ -20,7 +20,9 @@ It opens at http://localhost:8501.
 - **Lineup:** your team on a pitch. Click a player for captain / vice, lock / ban (used by the Solver for that
   gameweek), transfers with the points difference for every week, and expected minutes. Drag a player onto
   another (or use SUB) to substitute. Free transfers, hits and the bank update as you plan. The Solver's plan
-  can be shown here too.
+  can be shown here too. **Share** makes a picture of the gameweek's team and your planned transfers (download it,
+  or send it from your phone) and a link that opens the plan on the site; the plan travels inside the link
+  (`?plan=…`), so nothing is stored, and opening it doesn't change the friend's own saved team.
 - **Projections:** expected points per gameweek for every player, with a per-fixture breakdown.
 - **Fixtures:** auto odds, clean-sheet sliders per match, an Odds button to type clean-sheet prices, and a fixture
   ticker.
