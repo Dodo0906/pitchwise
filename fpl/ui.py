@@ -140,6 +140,13 @@ button[kind="primary"] p, button[kind="primaryFormSubmit"] p {{ color: var(--fp-
 .fp-dot {{ width:10px; height:10px; border-radius:50%; background: var(--fp-mute); display:inline-block; }}
 .fp-dot.acc {{ background: var(--fp-acc); }} .fp-dot.neg {{ background: var(--fp-neg); }}
 .fp-dot.mute {{ background: transparent; border: 2px solid var(--fp-mute); }}
+.fp-games {{ display:flex; flex-wrap:wrap; gap:8px; margin:2px 0 12px; }}
+.fp-game {{ border:1px solid var(--fp-line); background:var(--fp-card); border-radius:10px; padding:5px 11px; text-align:center;
+  min-width:92px; line-height:1.35; }}
+.fp-game b {{ display:block; font-size:13.5px; color:var(--fp-text); white-space:nowrap; }}
+.fp-game span {{ font-size:11px; color:var(--fp-mute); }}
+.fp-game.on {{ border-color:var(--fp-acc); background:var(--fp-acc-soft); }} .fp-game.on span {{ color:var(--fp-acc); font-weight:700; }}
+@media (max-width:640px) {{ .fp-games {{ flex-wrap:nowrap; overflow-x:auto; padding-bottom:6px; }} .fp-game {{ flex:none; }} }}
 .fp-hint {{ color: var(--fp-mute); font-size: 13.5px; margin: 2px 0 10px; }}
 .fp-hint b {{ color: var(--fp-text); }}
 .fp-legend {{ display:flex; gap:14px; flex-wrap:wrap; font-size:12.5px; color: var(--fp-mute); margin: 2px 0 8px; }}
@@ -247,6 +254,13 @@ def stat_strip(stats: list[tuple[str, str, bool]]) -> str:
         f'<div class="fp-stat"><div class="v{" acc" if acc else ""}">{html.escape(v)}</div>'
         f'<div class="k">{html.escape(k)}</div></div>' for k, v, acc in stats)
     return f'<div class="fp-stats" style="margin:4px 0 10px">{cells}</div>'
+
+
+def games(items: list[tuple[str, str, bool]]) -> str:
+    """The gameweek's matches: (score line, minute / full time / kick-off, being played now?)."""
+    return '<div class="fp-games">' + "".join(
+        f'<div class="fp-game{" on" if on else ""}"><b>{html.escape(line)}</b><span>{html.escape(note)}</span></div>'
+        for line, note, on in items) + "</div>"
 
 
 def match_label(uid: str, home: str, home_id: int, away: str, away_id: int, kickoff: str, xg: str) -> str:

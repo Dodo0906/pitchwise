@@ -19,7 +19,7 @@ import streamlit.components.v1 as components
 
 from pathlib import Path
 
-from fpl import data, draft, icons, model, odds, optimizer, pitch, report, rivals, share, sim, store, ui
+from fpl import data, draft, icons, live, model, odds, optimizer, pitch, report, rivals, share, sim, store, ui
 from fpl.model import num
 
 LOGO = Path(__file__).resolve().parent / "assets" / "logo.svg"
@@ -1846,14 +1846,15 @@ def load_league(league_id, page, token):
 def load_league_teams(entry_ids):
     """Rivals' teams, kept in this browser session for 30 minutes (with a progress bar on the first load)."""
     cache = ss.setdefault("lg_teams", {})
-    hit = cache.get((entry_ids, ss.token))
-    if hit and time.time() - hit[2] < 1800:
+    key = (entry_ids, ss.token, core["current_gw"])  # a new gameweek means new picks
+    hit = cache.get(key)
+    if hit and time.time() - hit[2] < (120 if hit[1] else 1800):  # some teams missing: try again soon
         return hit[0], hit[1]
     bar = st.progress(0.0, text=f"Loading {len(entry_ids)} teams from FPL…")
     teams, errs = data.load_rivals(list(entry_ids), core, workers=8,
                                    progress=lambda i, n: bar.progress(i / n, text=f"Loading teams from FPL… {i}/{n}"))
     bar.empty()
-    cache[(entry_ids, ss.token)] = (teams, errs, time.time())
+    cache[key] = (teams, errs, time.time())
     return teams, errs
 
 
@@ -1870,6 +1871,187 @@ def league_analysis(ov_json, s_json, token, rows_json, teams_json, squad_t, me, 
 
 def mult_label(m, owned=False):
     return {2: "Captain", 3: "Triple C", 1: "Starting"}.get(m, "Bench" if owned else "—")
+
+
+# --------------------------------------------------------------------------- live mini-league
+def live_now():
+    """The current gameweek's live state, or None before the season's first deadline (or when FPL doesn't answer)."""
+    if not core["current_gw"]:
+        return None
+    try:
+        return live.load(core)
+    except Exception as e:  # noqa: BLE001
+        print("live:", e, flush=True)
+        return None
+
+
+def live_every(s):
+    """Seconds between automatic updates: every minute around matches, rarely between match days, never once final."""
+    if s["final"]:
+        return None
+    now = datetime.now(timezone.utc)
+    soon = any(g["state"] == "to_play" and g["kickoff"]
+               and datetime.fromisoformat(g["kickoff"].replace("Z", "+00:00")) - now < timedelta(minutes=30)
+               for g in s["games"])
+    return 60 if s["in_play"] or soon else 600
+
+
+def render_live_league(rows, teams, lid, whole):
+    first = live_now()
+    if not first:
+        st.info("FPL's live data isn't available right now. Try again in a few minutes.")
+        return
+    every = live_every(first)
+    names = {r["entry"]: r for r in rows}
+    POS = P["pos"].to_dict()
+    who = lambda p: P.at[p, "name"] if p in P.index else "?"  # noqa: E731
+    count = lambda ps: ", ".join(who(p) for p in ps) if len(ps) <= 3 else f"{len(ps)} players"  # noqa: E731
+
+    @st.fragment(run_every=every)
+    def board():
+        """Its own fragment: during matches only this part updates by itself."""
+        s = live_now() or first
+        if live_every(s) != every or (every and time.time() - (STAMP or 0) > 1860):
+            st.rerun(scope="app")  # matches started or ended, or the player data is due for a reload
+        L = live.league(teams, tid, s, POS)
+        tb, sc, gw, pl = L["table"], L["scores"], s["gw"], s["players"]
+        if tid not in tb.index:
+            st.info("Your team has no picks for this gameweek yet.")
+            return
+
+        note = {"to_play": lambda g: local_time(g["kickoff"]).strftime("%a %H:%M") if g["kickoff"] else "TBC",
+                "playing": lambda g: f"{g['minutes']}'", "done": lambda g: "FT"}
+        order = {"playing": 0, "to_play": 1, "done": 2}
+        st.html(ui.games([
+            (f"{TS[g['home']]} " + ("v" if g["state"] == "to_play" else f"{g['hg'] or 0}–{g['ag'] or 0}")
+             + f" {TS[g['away']]}", note[g["state"]](g), g["state"] == "playing")
+            for g in sorted(s["games"], key=lambda g: order[g["state"]])]))
+
+        me, mine = tb.loc[tid], sc[tid]
+        others = tb.drop(index=tid)
+        moved = int(me["rank_before"] - me["rank"])
+        stats = [("Your live rank" if whole else "Your place here",
+                  f"#{me['rank']}" + (f" ▲{moved}" if moved > 0 else f" ▼{-moved}" if moved < 0 else ""), True),
+                 (f"Your GW{gw}", f"{mine['net']}" + (f" (−{mine['hits']} hit)" if mine["hits"] else ""), False)]
+        if len(others):
+            stats.append(("Rivals' average", f"{others['gw'].mean():.1f}", False))
+            lead = int(others["total"].max())
+            stats.append(("Lead over the next" if me["total"] >= lead else "Gap to the top",
+                          f"{int(me['total']) - lead:+d}", False))
+        if mine["playing"] or mine["to_play"]:
+            stats.append(("Still to come", f"{len(mine['playing']) + len(mine['to_play'])} players", False))
+        stats.append(("Points on your bench", f"{mine['bench_pts']}", False))
+        st.html(ui.stat_strip(stats))
+
+        upd = datetime.now(VTZ).strftime("%H:%M")
+        sub = "final" if s["final"] else f"updated {upd}" + (" · updates every minute" if every == 60 else "")
+        st.html(ui.heading("table", f"GW{gw} {'result' if s['final'] else 'live table'}",
+                           f"{sub} · click a team to see its players"))
+
+        def cap_txt(r):
+            c = r["captain"]
+            if c is None:
+                return "—"
+            x = pl.get(c, live.NOBODY)
+            swap = " (vice)" if c != r["picked_captain"] else ""
+            return f"{who(c)}{swap} " + ("to play" if x["state"] == "to_play" else str(x["pts"] * r["mult"].get(c, 0)))
+
+        recs = []
+        for e, t in tb.iterrows():
+            r, d = sc[e], int(t["rank_before"] - t["rank"])
+            recs.append({"entry": e, "Rank": f"{int(t['rank'])} " + (f"▲{d}" if d > 0 else f"▼{-d}" if d < 0 else "·"),
+                         "Team": names[e]["team"], f"GW{gw}": int(t["gw"]), "Total": int(t["total"]),  # points fit on a phone
+                         "Gap": int(t["total"] - me["total"]), "Manager": names[e]["manager"], "Captain": cap_txt(r),
+                         "Playing now": count(r["playing"]) or "—", "To play": count(r["to_play"]) or "—",
+                         "Chip": rivals.CHIP_ICON.get(r["chip"], "—"), "Hit": -r["hits"] if r["hits"] else np.nan,
+                         "Auto-subs": ", ".join(f"{who(a)} → {who(b)}" for a, b in r["subs"]) or "—",
+                         "On bench": r["bench_pts"]})
+        df = pd.DataFrame(recs).set_index("entry")
+        if s["final"] or s["phase"] == "done":
+            df = df.drop(columns=["Playing now", "To play"])
+        lo_g, hi_g = df[f"GW{gw}"].min(), df[f"GW{gw}"].max()
+        sty = (df.style
+               .apply(lambda r: [f"background-color: rgba({PAL['acc_rgb']},.15); font-weight: 700" if r.name == tid
+                                 else "" for _ in r], axis=1)
+               .map(lambda v: heat(v, lo_g, hi_g), subset=[f"GW{gw}"])
+               .format({"Gap": "{:+d}", "Hit": "{:.0f}"}, na_rep="—"))
+        picked = st.dataframe(
+            sty, hide_index=True, use_container_width=True, height=min(38 + 35 * len(df), 740), placeholder="—",
+            key=f"lg_live_{lid}_{ss.get('lg_live_n', 0)}", on_select="rerun", selection_mode="single-cell",
+            column_config={
+                "Rank": st.column_config.Column(help=("Live league rank" if whole else "Place among the managers shown")
+                                                + ", and places moved since the gameweek began"),
+                f"GW{gw}": st.column_config.Column(help="Points this gameweek after hits, bonus included"),
+                "Total": st.column_config.Column(help="Season total including this gameweek so far"),
+                "Gap": st.column_config.Column(help="Their total minus yours"),
+                "Captain": st.column_config.Column(help="The captain's points, already doubled (or tripled)"),
+                "Auto-subs": st.column_config.Column(help="Starters who can't play any more, replaced by FPL's rules"),
+                "On bench": st.column_config.Column(help="Points left on the bench"),
+            })
+        if not s["final"]:
+            st.html('<div class="fp-hint">Bonus points are provisional until FPL confirms them, and count here from '
+                    f'minute {live.BONUS_FROM}. Automatic substitutions and the vice-captain come in as soon as a '
+                    "player's match is over without him playing.</div>")
+        st.html(ui.chip_legend())
+
+        def close():
+            ss["lg_live_n"] = ss.get("lg_live_n", 0) + 1  # a new table key clears the clicked cell
+
+        cells = picked.selection.cells if picked else []
+        if cells and cells[0][0] < len(df):
+            e = df.index[cells[0][0]]
+            r, t = sc[e], tb.loc[e]
+
+            @st.dialog(f"{names[e]['team']} · {names[e]['manager']}", width="medium", on_dismiss=close)
+            def live_team():
+                st.html(ui.stat_strip([
+                    ("Live rank" if whole else "Place here", f"#{int(t['rank'])}", False),
+                    ("Total", f"{int(t['total']):,}", False), (f"GW{gw}", str(int(t["gw"])), True),
+                    ("Hits", f"−{r['hits']}" if r["hits"] else "—", False),
+                    ("Chip", rivals.CHIP_NAME.get(r["chip"], "—"), False),
+                    ("On bench", str(r["bench_pts"]), False)]))
+                came_in = {b for _, b in r["subs"]}
+
+                def card(p):
+                    q, x = P.loc[p], pl.get(p, live.NOBODY)
+                    val = x["pts"] * r["mult"].get(p, 1)
+                    return {"name": q["name"], "full": q.full_name, "team": q.team_short, "team_id": int(q.team),
+                            "pos": q.pos, "opp": fixture_label(core, q.team, gw) or "no match", "xpts": val,
+                            "txt": "–" if x["state"] == "to_play" else str(val), "xmins": x["mins"],
+                            "captain": p == r["captain"], "vice": p == r["vice"] and p != r["captain"],
+                            "new": p in came_in}
+                rows_p = [[card(p) for p in r["xi"] if POS.get(p) == ps] for ps in model.POS_LIST]
+                doc, height = pitch.render(rows_p, [card(p) for p in r["bench"] if p in P.index],
+                                           {"gw": gw, "title": f"GW{gw}", "xpts": r["net"], "pts_txt": str(r["net"]),
+                                            "pts_label": "Points", "chip": rivals.CHIP_NAME.get(r["chip"]),
+                                            "bb": r["chip"] == "bboost"}, None, pal=PAL)
+                components.html(doc, height=height, scrolling=False)
+                if r["subs"]:
+                    st.caption("Automatic substitutions: " + ", ".join(f"{who(a)} → {who(b)}" for a, b in r["subs"]))
+
+            live_team()
+
+        if L["n_rivals"]:
+            st.html(ui.heading("target", "What moved you", "against the average rival"))
+            st.html('<div class="fp-hint"><b>Swing</b> = (your multiplier − League EO) × points. League EO is the share '
+                    'of rivals with the player in their team, with captains counted twice.</div>')
+            sw = L["swing"].join(P[["name", "team_short"]], how="inner")
+            sw["who"] = [mult_label(m, p in mine["bench"]) for p, m in sw["you"].items()]
+
+            def table(d):
+                st.dataframe(pd.DataFrame({"Player": d["name"], "Team": d["team_short"], "Pts": d["pts"], "You": d["who"],
+                                           "League EO": d["eo"], "Swing": d["swing"]}),
+                             hide_index=True, use_container_width=True, column_config={
+                                 "League EO": NUM(format="%.0f%%"), "Swing": NUM(format="%+.1f")})
+            c1, c2 = st.columns(2, gap="large")
+            with c1:
+                st.html(ui.label("gem", "Helped you"))
+                table(sw[sw.swing > 0.05].sort_values("swing", ascending=False).head(8))
+            with c2:
+                st.html(ui.label("alert", "Hurt you"))
+                table(sw[sw.swing < -0.05].sort_values("swing").head(8))
+
+    board()
 
 
 def render_leagues():
@@ -1897,23 +2079,35 @@ def render_leagues():
     my_now = plan_me[str(gws[0])]["squad"] if plan_me else [int(p) for p in my_squad]
     moves = [f"GW{g} " + ", ".join(f"{P.at[o, 'name']} → {P.at[i, 'name']}" for o, i in DSTATE[g]["tr"])
              for g in gws if DSTATE and DSTATE[g]["tr"]]
-    st.html('<div class="fp-hint">Compare your team with everyone in a league. FPL only shows other managers\' teams '
-            'as they were at the <b>last deadline</b>, so transfers they make this week aren\'t included yet. '
-            'Your own row follows your plan on the <b>Lineup</b> pitch: transfers, line-up, captain and hits'
-            + (" (" + html.escape(" · ".join(moves)) + ")" if moves else "") + '.</div>')
-    c = st.columns([3, 2.4, 1.3], vertical_alignment="bottom")
+    hint = st.container()  # filled once it's known which view is shown
+    lv = live_now()
+    views = ([f"GW{lv['gw']} {'result' if lv['final'] else 'live'}"] if lv else []) + [f"GW{gws[0]} projections"]
+    c = st.columns([3, 2.3, 2.3, 1.2], vertical_alignment="bottom")
     ids = list(byid)
     last = lo.get("last")
     lid = c[0].selectbox(
         "League", ids, index=ids.index(last) if last in ids else None, placeholder="Choose a league", key="lg_pick",
         format_func=lambda i: byid[i]["name"] + ("" if byid[i]["private"] else " · public")
                               + (f" · you're #{byid[i]['rank']:,}" if byid[i]["rank"] else ""))
+    view = c[1].segmented_control(
+        "Show", views, default=views[0] if lv and not lv["final"] else views[-1], required=True,
+        key=f"lg_show_{views[0]}", help="Live: everyone's points right now, with bonus, automatic substitutions and "
+                                        "captain changes worked out. Projections: next gameweek.")
+    live_view = bool(lv) and view == views[0]
+    if live_view:
+        hint.html('<div class="fp-hint">Everyone\'s points this gameweek, worked out from the matches as they happen: '
+                  'bonus, captains, chips, hits and automatic substitutions included.</div>')
+    else:
+        hint.html('<div class="fp-hint">Compare your team with everyone in a league. FPL only shows other managers\' teams '
+                'as they were at the <b>last deadline</b>, so transfers they make this week aren\'t included yet. '
+                'Your own row follows your plan on the <b>Lineup</b> pitch: transfers, line-up, captain and hits'
+                + (" (" + html.escape(" · ".join(moves)) + ")" if moves else "") + '.</div>')
     modes = ["Best XI", "As last picked"]
-    mode_lbl = c[1].segmented_control(
+    mode_lbl = lo.get("mode", "Best XI") if live_view else c[2].segmented_control(
         "Rivals' line-up next GW", modes, default=lo.get("mode", "Best XI"), key="lg_mode",
         help="Best XI: the model picks each rival's best line-up and captain from their squad. As last picked: "
              "the XI and captain they used last gameweek.") or "Best XI"
-    if c[2].button("Refresh", use_container_width=True, help="Reload standings and teams from FPL", key="btn_lg_refresh"):
+    if c[3].button("Refresh", use_container_width=True, help="Reload standings and teams from FPL", key="btn_lg_refresh"):
         if not WEB:  # on the shared site, cached FPL files refresh on their own timers
             data.clear_cache()
         load_league.clear()
@@ -1947,6 +2141,11 @@ def render_leagues():
                      "gw_points": e.get("summary_event_points") or 0, "total": e.get("summary_overall_points") or 0})
     entry_ids = tuple(sorted(r["entry"] for r in rows))
     teams, errs = load_league_teams(entry_ids)
+    if live_view:
+        if errs:
+            st.caption(f"Couldn't load {len(errs)} of the teams (new or deleted entries); they're left out.")
+        render_live_league(rows, teams, lid, whole)
+        return
     mode = "last" if mode_lbl == "As last picked" else "best"
     with st.spinner("Simulating the next gameweek…"):
         A = league_analysis(model_ov(ov), S_JSON, ss.token, json.dumps(rows, sort_keys=True),
@@ -2166,7 +2365,7 @@ with t_help:
 3. In **Players**, adjust minutes, xG, xA and bonus with sliders, or enter scorer and assist odds.
 4. Press **Find the best plan** in **Solver**, then look at each week in **Lineup**.
 5. In **Leagues**, pick one of your leagues to see every rival's projected points, chips, threats and a
-   head-to-head view.
+   head-to-head view. During a gameweek it shows the live table: points and ranks right now, updated every minute.
 6. **Model** at the top holds the model settings. Switch the theme with **Auto / Dark / Light** at the top
    (the page reloads; your edits are kept).
 

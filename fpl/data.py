@@ -286,6 +286,13 @@ def load_rival(entry_id: int, core: dict) -> dict:
     hist = get(f"entry/{entry_id}/history/", ttl=1800)
     picks = picks_for(gw)
     active = picks.get("active_chip")
+    live = {  # what they actually play this gameweek (a Free Hit squad included), for the live table
+        "gw": gw, "chip": active, "hits": picks["entry_history"]["event_transfers_cost"],
+        "picks": [[p["element"], p["position"], p["is_captain"], p["is_vice_captain"]] for p in picks["picks"]],
+        "subs": [[s["element_out"], s["element_in"]] for s in picks.get("automatic_subs", [])],
+        "prev": max(((r["event"], r["total_points"]) for r in hist.get("current", []) if r["event"] < gw),
+                    default=(0, 0))[1],
+    }
     if active == "freehit" and gw > 1:  # the Free Hit squad reverts
         try:
             picks = picks_for(gw - 1)
@@ -309,6 +316,7 @@ def load_rival(entry_id: int, core: dict) -> dict:
         "chips_left": chips_left(chips_used, core.get("chips", []), core["next_gw"]),
         "ft": free_transfers(hist, core["next_gw"], max_ft),
         "season": [(r["event"], r["total_points"], r["points"]) for r in hist.get("current", [])],
+        "live": live,
     }
 
 
@@ -326,4 +334,10 @@ def load_rivals(entry_ids: list[int], core: dict, workers: int = 6, progress=Non
                 errs[e] = str(ex)[:200]
             if progress:
                 progress(i + 1, len(futs))
+    for e in [e for e, msg in errs.items() if "404" not in msg][:15]:  # FPL turns some requests away when it's busy
+        try:
+            out[e] = load_rival(e, core)
+            del errs[e]
+        except Exception:  # noqa: BLE001
+            pass
     return out, errs

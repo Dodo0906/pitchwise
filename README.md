@@ -43,6 +43,11 @@ It opens at http://localhost:8501.
 - **Leagues:** rival analysis for any of your classic leagues: standings with projections and the chance each
   rival beats you, chips left, threats and edges by league ownership, and head to head with any rival.
   Rivals' teams are as of the last deadline, because FPL hides new transfers until then.
+  During a gameweek it opens on the **live table**: everyone's points and league rank right now, with provisional
+  bonus (from minute 30), captains, chips, hits, automatic substitutions and the vice-captain worked out by FPL's
+  rules. It updates by itself every minute around matches; click a team for its players' points. After the
+  gameweek the same view shows the result. The calculation (`fpl/live.py`) matched FPL's official points for all
+  240 line-ups of 60 managers in GW13-16.
 
 ## Auto odds (The Odds API)
 

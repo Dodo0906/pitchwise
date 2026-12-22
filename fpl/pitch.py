@@ -77,12 +77,12 @@ def _card(p: dict, uid: str, bench: bool = False) -> str:
         flag += f'<span class="lk lock" title="Locked in this gameweek">{icons.svg("lock", "#0B2A1F", 12, 2.4)}</span>'
     if p.get("ban"):
         flag += f'<span class="lk ban" title="Banned in this gameweek">{icons.svg("ban", "#ffffff", 12, 2.4)}</span>'
-    xp = p["xpts"]
+    xp = html.escape(p["txt"]) if p.get("txt") is not None else f'{p["xpts"]:.1f}'  # txt: real points (live league)
     mins = f'<div class="mins">{p["xmins"]:.0f}′</div>' if p.get("xmins") is not None else ""
     pid = f' data-pid="{p["pid"]}"' if p.get("pid") is not None else ""
     return f"""<div class="pl{' bench' if bench else ''}"{pid}>
   <div class="shirt">{shirt_svg(uid, p['team'], p['team_id'], p['pos'] == 'GKP')}{badges}{flag}
-    <div class="xp">{xp:.1f}</div></div>
+    <div class="xp">{xp}</div></div>
   <div class="nm" title="{html.escape(p['full'])}">{html.escape(p['name'])}</div>
   <div class="opp">{html.escape(p['opp'])}</div>{mins}
 </div>"""
@@ -152,7 +152,9 @@ def render(xi_rows: list[list[dict]], bench: list[dict], header: dict, sims: np.
         meta.append(f'<div class="m"><div class="mv">{header["ft"]}</div><div class="mk">Free transfers</div></div>')
     if header.get("itb") is not None:
         meta.append(f'<div class="m"><div class="mv">£{header["itb"]:.1f}m</div><div class="mk">In the bank</div></div>')
-    meta.append(f'<div class="m"><div class="mv accent">{header["xpts"]:.1f}</div><div class="mk">Expected pts</div></div>')
+    pts = header.get("pts_txt") or f"{header['xpts']:.1f}"
+    meta.append(f'<div class="m"><div class="mv accent">{pts}</div>'
+                f'<div class="mk">{html.escape(header.get("pts_label", "Expected pts"))}</div></div>')
 
     doc = f"""<!doctype html><html><head><meta charset="utf-8"><style>
 :root{{--panel:{p['panel']};--ink:{p['text']};--mute:{p['mute']};--line:rgba(255,255,255,.55);--acc:{p['acc']};--neg:{p['neg']};--edge:{p['line']};--bench:{p['bench']}}}
