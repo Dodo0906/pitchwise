@@ -1,110 +1,62 @@
 # Pitchwise
 
-An FPL planner with nothing behind a paywall. Every input can be edited: minutes, xG/xA per 90, bonus,
-clean-sheet chances, team strength, plus bookmaker odds for clean sheets, scorers and assisters, which it can
-also fetch automatically. Made by Doruk Çelik. Not affiliated with the Premier League or Fantasy Premier League.
+A free planner for [Fantasy Premier League](https://fantasy.premierleague.com) (FPL). It projects points for every player, finds the best transfers for the coming weeks, and lets you change every number the projections are built on.
 
-## Run on your computer
+**Try it: [pitchwise.streamlit.app](https://pitchwise.streamlit.app/)**. You only need your FPL team ID, with no login or password.
 
-Double-click `start.bat`, or:
+![Lineup tab: a team on the pitch with expected points for each player](docs/lineup.webp)
 
-```
+## What it does
+
+- **Plan on the pitch.** Make transfers, substitutions and captain choices, and see how each one changes your points in every gameweek.
+- **Project points.** Every player gets expected points per gameweek, split into goals, assists, clean sheets, bonus and more.
+- **Find the best plan.** The solver plans transfers and chips several weeks ahead, within your budget, free transfers and own rules, such as "must have two defenders under £5.0m".
+- **Edit anything.** Change minutes, xG, xA, clean-sheet chances and team strength, or bring in bookmaker odds.
+- **Follow your leagues.** See the live table during a gameweek, and the chance that each rival finishes above you.
+- **Share a plan** as a picture or a link.
+
+| Projections | Solver plan |
+|---|---|
+| ![Table of expected points per player and gameweek](docs/projections.webp) | ![Six-gameweek transfer plan with a report](docs/solver.webp) |
+
+## How it works
+
+1. **Team strength:** a Poisson model fits each team's attack and defence to recent match xG and goals. Bookmaker odds for upcoming matches can be added.
+2. **Match goals:** the ratings give the expected goals for both sides of every fixture, and from those the clean-sheet chances.
+3. **Players:** expected minutes come from recent gameweeks and injury news. Each player's xG and xA per 90 is pulled towards their past seasons and the average for their position, so a few good games don't distort it.
+4. **Points:** the official FPL scoring rules turn all of this into expected points per fixture.
+5. **Transfers:** a mixed-integer program picks the squad, line-up, captain, transfers and chips for all weeks at once.
+
+The live league table works out provisional bonus, automatic substitutions and the vice-captain by itself. It matched FPL's official points for all 240 line-ups of 60 managers in gameweeks 13–16.
+
+## Run it on your computer
+
+Tested with Python 3.11.
+
+```sh
+git clone https://github.com/Dodo0906/pitchwise.git
+cd pitchwise
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-It opens at http://localhost:8501.
+It opens at http://localhost:8501. On Windows you can double-click `start.bat` instead.
 
-## Tabs
+To host your own copy, set up bookmaker odds or rebuild the past-season data, see [docs/setup.md](docs/setup.md).
 
-- **Lineup:** your team on a pitch. Click a player for captain / vice, lock / ban (used by the Solver for that
-  gameweek), transfers with the points difference for every week, and expected minutes. Drag a player onto
-  another (or use SUB) to substitute. Free transfers, hits and the bank update as you plan. The Solver's plan
-  can be shown here too. **Share** makes a picture of the gameweek's team and your planned transfers (download it,
-  or send it from your phone) and a link that opens the plan on the site; the plan travels inside the link
-  (`?plan=…`), so nothing is stored, and opening it doesn't change the friend's own saved team.
-- **Projections:** expected points per gameweek for every player, with a per-fixture breakdown.
-- **Fixtures:** auto odds, clean-sheet sliders per match, an Odds button to type clean-sheet prices, and a fixture
-  ticker.
-- **Players:** sliders for minutes, xG/90, xA/90 and bonus/90, scorer and assist odds per gameweek, and tables
-  for editing many players at once.
-- **Teams:** attack and defence ratings, with sliders to adjust them.
-- **Solver:** multi-gameweek transfer plan (free transfers, hits, budget, Wildcard, Free Hit, Bench Boost and
-  Triple Captain, locks and bans), with:
-  - **Presets for risk and disruption:** Balanced, Differentials, Consistent, No surprises, Roll more, or your
-    own. Risk trades steady points for upside; disruption sets how much later weeks count and what a banked free
-    transfer is worth.
-  - **Rules:** "Must have at least 2 DEF under £5.0m in GW13–GW15", "Prefer at least 2 players on penalties,
-    worth 2 pts per GW", "Must not buy GKP until GW16". Must rules are hard; Prefer rules add points.
-  - **Chip suggestions:** best week for each chip you still have, with the expected gain.
-  - **Plan report** (also for your own plan on the pitch): template % and swing vs the field, key bets for and
-    against, swing by club, points per GW vs the field, weak spots, what each transfer adds, free transfer and
-    bank pressure, autosub risk, points DNA and a fixture-strength matrix.
-- **Leagues:** rival analysis for any of your classic leagues: standings with projections and the chance each
-  rival beats you, chips left, threats and edges by league ownership, and head to head with any rival.
-  Rivals' teams are as of the last deadline, because FPL hides new transfers until then.
-  During a gameweek it opens on the **live table**: everyone's points and league rank right now, with provisional
-  bonus (from minute 30), captains, chips, hits, automatic substitutions and the vice-captain worked out by FPL's
-  rules. It updates by itself every minute around matches; click a team for its players' points. After the
-  gameweek the same view shows the result. The calculation (`fpl/live.py`) matched FPL's official points for all
-  240 line-ups of 60 managers in GW13-16.
+## Code
 
-## Auto odds (The Odds API)
+| | |
+|---|---|
+| `app.py` | The Streamlit app |
+| `fpl/model.py` | Projection model |
+| `fpl/optimizer.py` | Transfer solver (PuLP and CBC) |
+| `fpl/odds.py` | Bookmaker odds |
+| `fpl/live.py`, `fpl/rivals.py` | Live league table and rival analysis |
+| `fpl/components/` | The interactive pitch |
 
-- **Match odds:** 1X2 and over/under prices, made margin-free, median across bookmakers, then a Poisson fit
-  gives each side's expected goals and so the clean-sheet chances.
-- **Scorer and assist odds:** from US bookmakers (the only ones The Odds API has for football player props).
-- **Your entries win:** odds or CS% you type yourself always replace fetched odds.
-- Locally, paste a free key from https://the-odds-api.com in **Fixtures** (saved in `data/odds_api_key.txt`).
+Built with Python, Streamlit, pandas, SciPy and PuLP.
 
-## Put it online for friends (Streamlit Community Cloud, free)
+## Credits
 
-1. Put this folder in a GitHub repository (private is fine). `.gitignore` keeps out your local edits, caches
-   and any key.
-2. Go to https://share.streamlit.io, sign in with GitHub, choose **Create app**, pick the repository and
-   `app.py`, and pick Python 3.11 or 3.12.
-3. Under **Advanced settings → Secrets**, paste:
-
-   ```toml
-   PITCHWISE_WEB = "1"
-   ODDS_API_KEY = "your key from the-odds-api.com"
-   ADMIN_PASSWORD = "a password only you know"
-   ```
-
-4. Deploy and share the link. A link with `?team=1234567` opens that team directly.
-
-How the website behaves:
-
-- Each visitor's edits (team ID, overrides, planned transfers, settings) are saved in their own browser, so
-  friends never see or overwrite each other's work.
-- Match odds refresh for everyone with your key at most twice a day (about 8 credits a day of the free 500 a
-  month). Type the owner password in **Fixtures → Setup** to fetch scorer and assist odds too. Friends can paste
-  their own key there; it stays in their browser.
-- The free server sleeps after 12 hours without visitors; waking it takes about 30 seconds. To prevent that,
-  GitHub opens the site in a real browser every 4 hours (`.github/workflows/keep-awake.yml`, which runs
-  `tools/keep_awake.py`; put your own address there). GitHub emails you if the site doesn't come up. It turns the
-  schedule off after 60 days without a change in the repository: switch it back on in the **Actions** tab.
-- If the FPL site ever refuses requests from the server, the app shows an error; running it locally always works.
-
-## Look
-
-- No sidebar: first-time visitors get a welcome page with one box for their FPL team ID. After that a slim bar
-  under the header holds **Team**, the planning horizon, **Model** (model settings), **Refresh** and the theme.
-- Two themes in the Midnight & Mint palette (dark and light). Switch with **Auto / Dark / Light** in the bar.
-  The page reloads when you switch; your edits are kept.
-- The app's own vector icons (`fpl/icons.py`), no emojis.
-
-## Data
-
-- Data comes from the public FPL API (no login) and is cached in `data/cache/`.
-- Locally your edits are saved in `data/overrides.json`. Delete that file to start fresh.
-- Selling prices and free transfers are estimated from your public transfer history. Free transfers follow
-  FPL's rules: +1 per gameweek up to 5, and a Wildcard or Free Hit week keeps your banked transfers as they
-  were, without adding one. Transfers you've already made for the coming gameweek aren't public until the
-  deadline, so plan them on the pitch (or in Solver).
-- Past seasons: `fpl/priors.csv` holds every player's minutes, xG and xA from the last two seasons (the
-  latest counts fully, the one before half), keyed by FPL's player code, which stays the same across seasons.
-  They're added to this season's numbers, worth at most 900 minutes (Model → Past seasons), so new arrivals
-  and players with few minutes start from their own record instead of the position average. To rebuild it,
-  put the season folders of the public vaastav/Fantasy-Premier-League dataset (`merged_gw.csv`,
-  `players_raw.csv`) in `data/history/<season>/` and run `python tools/build_priors.py 2024-25 2025-26`.
+Made by [Doruk Çelik](https://doruk.cfd). Data comes from the public FPL API, [The Odds API](https://the-odds-api.com) and the [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) dataset. Not affiliated with the Premier League or Fantasy Premier League.
