@@ -75,7 +75,10 @@ How the website behaves:
 - Match odds refresh for everyone with your key at most twice a day (about 8 credits a day of the free 500 a
   month). Type the owner password in **Fixtures → Setup** to fetch scorer and assist odds too. Friends can paste
   their own key there; it stays in their browser.
-- The free server sleeps when nobody uses it; the first visit after that takes about 30 seconds.
+- The free server sleeps after 12 hours without visitors; waking it takes about 30 seconds. To prevent that,
+  GitHub opens the site in a real browser every 4 hours (`.github/workflows/keep-awake.yml`, which runs
+  `tools/keep_awake.py`; put your own address there). GitHub emails you if the site doesn't come up. It turns the
+  schedule off after 60 days without a change in the repository: switch it back on in the **Actions** tab.
 - If the FPL site ever refuses requests from the server, the app shows an error; running it locally always works.
 
 ## Look

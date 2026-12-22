@@ -1,0 +1,30 @@
+# Visits the website every 4 hours, because Streamlit Community Cloud puts apps to sleep after 12 hours without
+# visitors. GitHub may start scheduled runs late, so 4 hours leaves room for a missed run or two.
+# GitHub switches schedules off after 60 days without a change in the repository: turn it back on in the Actions tab.
+name: Keep the site awake
+
+on:
+  schedule:
+    - cron: "23 */4 * * *"
+  workflow_dispatch: # the "Run workflow" button in the Actions tab
+  push:
+    branches: [main]
+    paths: [".github/workflows/keep-awake.yml", "tools/keep_awake.py"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keep-awake
+
+jobs:
+  visit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet selenium==4.45.0
+      - run: python tools/keep_awake.py https://pitchwise.streamlit.app/
