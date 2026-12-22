@@ -7,6 +7,7 @@ import html
 import json
 import math
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -19,8 +20,21 @@ import streamlit.components.v1 as components
 
 from pathlib import Path
 
-from fpl import data, draft, icons, live, model, odds, optimizer, pitch, report, rivals, share, sim, store, ui
-from fpl.model import num
+# After an update the server runs the new app.py but can keep the old fpl modules in memory (Streamlit Cloud does).
+# When their files have changed, forget them, so the imports below load the new ones. The lock keeps visitors who
+# arrive at the same moment from importing halfway through that.
+with sys.__dict__.setdefault("_pitchwise_lock", threading.Lock()):
+    _code = tuple(sorted((p.name, p.stat().st_mtime_ns)
+                         for p in (Path(__file__).resolve().parent / "fpl").glob("*.py")))
+    if getattr(sys, "_pitchwise_code", None) != _code:
+        _old = [m for m in sys.modules if m == "fpl" or m.startswith("fpl.")]
+        for _m in _old:
+            sys.modules.pop(_m, None)
+        if _old:
+            st.cache_data.clear()  # results worked out by the old code
+        sys._pitchwise_code = _code
+    from fpl import data, draft, icons, live, model, odds, optimizer, pitch, report, rivals, share, sim, store, ui
+    from fpl.model import num
 
 LOGO = Path(__file__).resolve().parent / "assets" / "logo.svg"
 if not LOGO.exists():
