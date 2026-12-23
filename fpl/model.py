@@ -304,6 +304,9 @@ def player_rates(core, hist, s):
     return rates
 
 
+# How many "average" bonus points a player's own bonus record is mixed with. Bonus is mostly luck over a few months:
+# replaying 2021/22-2026/27 week by week, 24 beat both no player factor and a light 2, which overreacted 3-4 times.
+BONUS_SHRINK = 24.0
 BONUS_FEATURES = ["g_gkdef", "g_mid", "g_fwd", "assists", "cs_gkdef", "cs_mid", "p60", "saves3", "dc_hit"]
 
 
@@ -333,7 +336,7 @@ def fit_bonus(core, hist, s):
         coef = default
     h["fit"] = X @ coef
     g = h.groupby("pid")[["bonus", "fit"]].sum()
-    factor.loc[g.index] = ((g["bonus"] + 2.0) / (g["fit"] + 2.0)).clip(0.5, 2.0)
+    factor.loc[g.index] = ((g["bonus"] + BONUS_SHRINK) / (g["fit"] + BONUS_SHRINK)).clip(0.5, 2.0)
     return coef, factor
 
 
