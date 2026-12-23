@@ -26,11 +26,12 @@ from pathlib import Path
 with sys.__dict__.setdefault("_pitchwise_lock", threading.Lock()):
     _code = tuple(sorted((p.name, p.stat().st_mtime_ns)
                          for p in (Path(__file__).resolve().parent / "fpl").glob("*.py")))
-    if getattr(sys, "_pitchwise_code", None) != _code:
+    _was = getattr(sys, "_pitchwise_code", None)
+    if _was != _code:
         _old = [m for m in sys.modules if m == "fpl" or m.startswith("fpl.")]
         for _m in _old:
             sys.modules.pop(_m, None)
-        if _old:
+        if _old or _was:  # Streamlit sometimes unloads the modules itself first, so _old alone isn't enough
             st.cache_data.clear()  # results worked out by the old code
         sys._pitchwise_code = _code
     from fpl import data, draft, icons, live, model, odds, optimizer, pitch, report, rivals, share, sim, store, ui
