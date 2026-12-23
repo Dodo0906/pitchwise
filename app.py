@@ -2399,10 +2399,12 @@ Everything you change is saved in `data/overrides.json` and kept between session
 - **Goals and assists.** Top-down: each team's expected goals in a match (from the ratings, odds or your CS%)
   are shared among its players by their xG per 90 (shrunk toward the position average) times expected minutes,
   minus ~3% own goals. Assists are shared the same way, scaled by FPL's assists per goal this season.
+  Shares also reflect what each position really gets, from the past four seasons: forwards earn about 2.4 FPL
+  assists per xA (rebounds and penalties won count), others about 1.3, and defenders score 0.83 goals per xG.
   Anytime-scorer odds become `xG = −ln(1 − p) × P(plays)`, scaled to the team's goal line. Assist odds get the
   same treatment plus an uplift, because FPL counts more assists than bookmakers.
-- **Backtest (GW7–11, model run as of each week).** Correlation with actual points 0.57 vs 0.49–0.50 for form or
-  season average; the 20 top-rated players each week averaged 5.0 actual points vs 3.6–3.8.
+- **Backtest (GW6–16, model run as of each week).** Correlation with actual points 0.55 vs 0.47–0.50 for form or
+  season average; the 20 top-rated players each week averaged 4.9 actual points vs 3.8–4.1.
 - **Everything else.**
   - Defensive contribution: chance of reaching the CBIT/CBIRT threshold.
   - Saves: Poisson, 1 point per 3.

@@ -54,6 +54,11 @@ DEFAULT_SETTINGS = {
     "past_season_minutes": 900,  # 0 = ignore past seasons
 }
 
+# What FPL pays out per unit of xG / xA, by position: totals of 419 players over 2022/23-2025/26, and alike in every
+# season. Forwards get far more FPL assists than their xA (rebounds, penalties won), defenders score less than their xG.
+GOALS_PER_XG = {"GKP": 1.0, "DEF": 0.83, "MID": 1.03, "FWD": 0.98}
+ASSISTS_PER_XA = {"GKP": 1.3, "DEF": 1.27, "MID": 1.34, "FWD": 2.41}
+
 PRIORS_FILE = Path(__file__).with_name("priors.csv")
 
 
@@ -231,11 +236,13 @@ def minutes_profile(core, hist, s):
         "wmins_b": w * np.where((h["starts"] == 0) & (h["minutes"] > 0), mins_pm, 0),
     })
     g = d.groupby("pid").sum()
-    k = 0.5
+    # Light priors. With heavier ones (0.5 and 1.0) players who started the last three matches got 72 minutes on
+    # average; over GW4-16 they got 80 when they played, and known absences are already in availability().
+    k, m = 0.2, 0.4
     prof.loc[g.index, "p_start"] = (g.ws + k * 0.2) / (g.w + k)
     prof.loc[g.index, "p_sub"] = (g.wsub + k * 0.1) / (g.w + k)
-    prof.loc[g.index, "mis"] = (g.wmins_s + 1.0 * 80) / (g.ws + 1.0)
-    prof.loc[g.index, "s60"] = (g.ws60 + 1.0 * 0.8) / (g.ws + 1.0)
+    prof.loc[g.index, "mis"] = (g.wmins_s + m * 80) / (g.ws + m)
+    prof.loc[g.index, "s60"] = (g.ws60 + m * 0.8) / (g.ws + m)
     prof.loc[g.index, "mib"] = (g.wmins_b + 1.0 * 20) / (g.wsub + 1.0)
     gk = players.set_index("id")["pos"] == "GKP"
     prof.loc[gk[gk].index, "mib"] = prof.loc[gk[gk].index, "mib"].clip(upper=45)
@@ -437,17 +444,20 @@ def run(core, hist, matches, ov, s):
         team_mins = pd.Series(M).groupby(grp_key).transform("sum").values
         if s.get("team_split", True):
             # Top-down: the team's expected goals in this match (from the ratings, odds or your CS%) are
-            # shared among its players by xG rate x expected minutes; assists likewise, scaled by FPL's
-            # assists-per-goal. Team and player numbers then always add up.
+            # shared among its players by xG rate x expected minutes x goals per xG for the position; assists
+            # likewise, scaled by FPL's assists-per-goal. Team and player numbers then always add up.
             cover = np.clip(team_mins / 990.0, 0.0, 1.0)
             lam_f = sl["lam_for"].values
-            wg = carry_g.loc[pid].values * M / 90
-            wa = carry_a.loc[pid].values * M / 90
+            fg = np.array([GOALS_PER_XG[p] for p in pos])
+            fa = np.array([ASSISTS_PER_XA[p] for p in pos])
+            wg = carry_g.loc[pid].values * M / 90 * fg
+            wa = carry_a.loc[pid].values * M / 90 * fa
             sg = pd.Series(wg).groupby(grp_key).transform("sum").values
             sa = pd.Series(wa).groupby(grp_key).transform("sum").values
             xg_model = np.where(sg > 0, wg / np.maximum(sg, 1e-9), 0) * lam_f * (1 - s["own_goal_share"]) * cover
             xa_model = np.where(sa > 0, wa / np.maximum(sa, 1e-9), 0) * lam_f * apg * cover
         else:
+            fg = fa = np.ones(len(pid))
             fill = np.clip(990.0 / np.maximum(team_mins, 1.0), 1.0, 1.15)
             xg_model = carry_g.loc[pid].values * M / 90 * mult_att * fill
             xa_model = carry_a.loc[pid].values * M / 90 * mult_att * fill
@@ -487,12 +497,12 @@ def run(core, hist, matches, ov, s):
         cf = s["carry_forward"]
         denom = M / 90 * mult_att
         ok = denom > 0.05
-        for arr, has, carry, over, base in ((xg, has_gs, carry_g, g_over, rate_g),
-                                            (xa, has_as, carry_a, a_over, rate_a)):
+        for arr, has, carry, over, base, per in ((xg, has_gs, carry_g, g_over, rate_g, fg),
+                                                 (xa, has_as, carry_a, a_over, rate_a, fa)):
             sel = has & ok
             if sel.any():
                 ids = pid[sel]
-                implied = arr[sel] / denom[sel]
+                implied = arr[sel] / denom[sel] / per[sel]  # back to an xG / xA rate
                 keep = ~over.loc[ids].values
                 carry.loc[ids[keep]] = cf * implied[keep] + (1 - cf) * base.loc[ids[keep]].values
 
